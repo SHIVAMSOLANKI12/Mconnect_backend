@@ -34,14 +34,14 @@ function validateDateRangeRefinement(data, ctx) {
 
   if (hasPreset && (hasFrom || hasTo)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: ["preset"],
       message: "Cannot combine 'preset' with custom 'from'/'to' date parameters",
     });
   }
   if (hasFrom !== hasTo) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [hasFrom ? "to" : "from"],
       message: "Both 'from' and 'to' dates are required when specifying a custom range",
     });
@@ -114,7 +114,12 @@ export const businessScansQuerySchema = z
 export const recordQrScanSchema = z
   .object({
     clientEventId: z
-      .string({ required_error: "clientEventId is required" })
+      .string({
+        error: (issue) =>
+          issue.input === undefined
+            ? "clientEventId is required"
+            : "clientEventId must be a string",
+      })
       .trim()
       .regex(UUID_V4_REGEX, "clientEventId must be a valid UUID v4")
       .transform((val) => val.toLowerCase()),

@@ -96,10 +96,11 @@ const IMMUTABLE_QUERY_ONLY_OPS = [
 
 const IMMUTABLE_DUAL_OPS = ["updateOne", "deleteOne"];
 
-function blockAuditLogMutation(next) {
+// Mongoose 9 removed callback `next()` in pre middleware; throwing synchronously blocks mutation ops
+function blockAuditLogMutation() {
   const err = new Error("AuditLog is append-only and cannot be modified or deleted");
   err.name = "AuditLogImmutableError";
-  return next(err);
+  throw err;
 }
 
 for (const op of IMMUTABLE_QUERY_ONLY_OPS) {

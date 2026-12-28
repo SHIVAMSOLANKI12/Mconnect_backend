@@ -5,7 +5,10 @@ import { tryNormalizeEmail } from "../utils/email.js";
 import { tryNormalizeIndianMobile } from "../utils/phone.js";
 
 const emailSchema = z
-  .string({ required_error: "Email address is required" })
+  .string({
+    error: (issue) =>
+      issue.input === undefined ? "Email address is required" : "Email address must be a string",
+  })
   .trim()
   .refine((val) => tryNormalizeEmail(val) !== null, {
     message: "Please provide a valid email address",
@@ -13,7 +16,9 @@ const emailSchema = z
   .transform((val) => tryNormalizeEmail(val));
 
 const optionalIndianMobileSchema = z
-  .union([z.string(), z.undefined(), z.null()])
+  .string()
+  .nullable()
+  .optional()
   .transform((val) => {
     if (val === undefined || val === null) return undefined;
     const trimmed = val.trim();
@@ -27,18 +32,21 @@ const optionalIndianMobileSchema = z
 export const sendOtpSchema = z.object({
   email: emailSchema,
   purpose: z.enum(OTP_PURPOSE_LIST, {
-    errorMap: () => ({ message: "Purpose must be either 'login' or 'registration'" }),
+    error: "Purpose must be either 'login' or 'registration'",
   }),
 });
 
 export const verifyOtpSchema = z.object({
   email: emailSchema,
   code: z
-    .string({ required_error: "OTP code is required" })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? "OTP code is required" : "OTP code must be a string",
+    })
     .trim()
     .regex(/^\d{6}$/, "OTP code must be exactly 6 digits"),
   purpose: z.enum(OTP_PURPOSE_LIST, {
-    errorMap: () => ({ message: "Purpose must be either 'login' or 'registration'" }),
+    error: "Purpose must be either 'login' or 'registration'",
   }),
   // Optional unverified contact number collected during registration
   mobile: optionalIndianMobileSchema,

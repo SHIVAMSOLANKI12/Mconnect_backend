@@ -2,22 +2,22 @@
 
 Production-oriented **Node.js + Express.js + MongoDB Atlas (Mongoose)** backend for **MConnect – ABMM Digital Card & Community Vyapar** (Indore Maheshwari Samaj Directory).
 
-> **Phase 3.1 Status:** Foundation + **Email OTP Auth (Gmail SMTP / Nodemailer)** + **Member Model & Authenticated Member Profile APIs (`/api/v1/members/me`, `/api/v1/members/profile`)** are implemented. MongoDB Atlas, JWT secrets, and Gmail SMTP are live verified.  
-> **Not yet implemented (Phase 3.2+):** Public directory listing/search, Shops/Vyapar, QR Scanning, Scan Alerts, and Admin Settings APIs.
+> **Phase 6.0 Status:** Core backend, Email OTP Auth (**Gmail SMTP / Nodemailer**), Member Directory, Business/Vyapar CRUD & Moderation, QR Code Lifecycle, Explicit QR Scan Tracking, Owner & Super Admin Analytics, Durable Notification Infrastructure (worker disabled by default), Security Remediation (Phase 5.5.1), Dependency Migration (Mongoose 9 / MongoDB driver 7 / Zod 4 / Vitest 4), and Controlled Live Atlas Verification (Phase 5.6) are complete.
+> See [BACKEND_RELEASE_HANDOVER.md](./BACKEND_RELEASE_HANDOVER.md) for the consolidated API handover, production env checklist, and deployment guide.
 
 ---
 
 ## Tech Stack
 
-- **Runtime:** Node.js `>=20` (ES Modules — `"type": "module"`)
+- **Runtime:** Node.js `>=20.19.0` (ES Modules — `"type": "module"`)
 - **Framework:** Express.js `4.x`
-- **Database:** MongoDB Atlas via Mongoose `8.x`
-- **Auth & Providers:** Nodemailer (Gmail SMTP STARTTLS on port 587 for Email OTP & future notifications), Node.js `crypto` (CSPRNG OTP + HMAC-SHA256), `jsonwebtoken` (HS256), `cookie-parser` (HttpOnly refresh cookies)
-- **Validation:** Zod
-- **Security & Ops:** Helmet, CORS (env-driven with credentials), `express-rate-limit` (API + OTP IP/phone), JSON body size limits
-- **Logging:** Pino (pretty output in development, JSON in production, secret/OTP redaction)
+- **Database:** MongoDB Atlas via Mongoose `9.x` (`mongodb` driver `7.x`)
+- **Auth & Providers:** Nodemailer (Gmail SMTP STARTTLS on port 587 for Email OTP & notification emails), Node.js `crypto` (CSPRNG OTP + HMAC-SHA256), `jsonwebtoken` (HS256), `cookie-parser` (HttpOnly refresh cookies)
+- **Validation:** Zod `4.x`
+- **Security & Ops:** Helmet, CORS (env-driven with credentials), `express-rate-limit` (in-memory; Redis required for horizontal scaling), JSON body size limits
+- **Logging:** Pino (NDJSON in production, secret/OTP/QR redaction)
 - **API Docs:** Swagger / OpenAPI `3.0.3` (`swagger-jsdoc` + `swagger-ui-express`)
-- **Testing:** Vitest + Supertest
+- **Testing:** Vitest `4.x` + Supertest
 
 ---
 
@@ -35,7 +35,7 @@ backend/
 │   ├── models/           # User.js, OtpSession.js, RefreshToken.js
 │   ├── routes/           # index.js, health.routes.js, auth.routes.js
 │   ├── scripts/          # bootstrap-admin.js (protected one-time CLI bootstrap)
-│   ├── services/         # twilio.service.js, resend.service.js, token.service.js, auth.service.js
+│   ├── services/         # email.service.js, token.service.js, auth.service.js, member.service.js
 │   ├── tests/            # Vitest + Supertest test suite (Phase 1 + Phase 2)
 │   ├── utils/            # AppError, asyncHandler, phone, duration, response
 │   ├── validators/       # auth.validator.js
@@ -78,8 +78,8 @@ Generate strong random JWT secrets:
 node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ```
 
-In **development**, leaving MongoDB, Twilio, or Resend blank will still start the server with explicit warnings and truthful status on `/api/v1/health`.  
-In **production (`NODE_ENV=production`)**, `MONGODB_URI`, `JWT_ACCESS_SECRET` (>= 32 chars), `JWT_REFRESH_SECRET` (>= 32 chars, distinct), and SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_EMAIL`) are strictly required before accepting traffic.
+In **development**, leaving MongoDB or SMTP blank will still start the server with explicit warnings and truthful status on `/api/v1/health`.
+In **production (`NODE_ENV=production`)**, `MONGODB_URI`, `JWT_ACCESS_SECRET` (>= 32 chars), `JWT_REFRESH_SECRET` (>= 32 chars, distinct), `OTP_HASH_SECRET` (>= 32 chars, dedicated), `QR_SCAN_HMAC_SECRET` (>= 32 chars, dedicated), `QR_PUBLIC_BASE_URL` (HTTPS), and SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_EMAIL`) are strictly required before accepting traffic.
 
 ### 4. Run the server
 ```powershell
@@ -133,6 +133,9 @@ See [AUTHENTICATION_API.md](./AUTHENTICATION_API.md#7-one-time-first-admin-boots
 
 ## Documentation
 
+- [BACKEND_RELEASE_HANDOVER.md](./BACKEND_RELEASE_HANDOVER.md) — **Consolidated Phase 6.0 API handover, production env checklist, deployment guide & mobile integration checklist.**
+- [QR_SCAN_INTEGRATION.md](./QR_SCAN_INTEGRATION.md) — QR scan tracking, owner analytics & notification preferences integration.
+- [ADMIN_QR_ANALYTICS_INTEGRATION.md](./ADMIN_QR_ANALYTICS_INTEGRATION.md) — Super Admin QR analytics & notification monitoring API.
 - [MEMBER_API.md](./MEMBER_API.md) — Member model, privacy matrix, profile endpoints, and frontend compatibility notes.
 - [AUTHENTICATION_API.md](./AUTHENTICATION_API.md) — OTP, JWT, cookies, Gmail SMTP setup, admin bootstrap, frontend contract.
 - [BACKEND_ARCHITECTURE.md](./BACKEND_ARCHITECTURE.md) — Module layout, database collections, `users` vs `members` separation, security pipeline.

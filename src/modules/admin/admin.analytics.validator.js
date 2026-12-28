@@ -33,14 +33,14 @@ function validateRangeRefinement(data, ctx) {
 
   if (hasPreset && (hasFrom || hasTo)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: ["preset"],
       message: "Cannot combine 'preset' with custom 'from'/'to' date parameters",
     });
   }
   if (hasFrom !== hasTo) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       path: [hasFrom ? "to" : "from"],
       message: "Both 'from' and 'to' dates are required when specifying a custom range",
     });

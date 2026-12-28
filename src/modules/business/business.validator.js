@@ -14,7 +14,10 @@ function sanitizeText(value) {
 
 const cleanRequiredString = (fieldName, min, max) =>
   z
-    .string({ required_error: `${fieldName} is required` })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? `${fieldName} is required` : `${fieldName} must be a string`,
+    })
     .transform(sanitizeText)
     .refine((val) => val.length >= min, {
       message: `${fieldName} must be at least ${min} characters`,
@@ -113,7 +116,10 @@ const booleanQuery = (defaultValue, fieldLabel) =>
  */
 export const businessIdParamSchema = z.object({
   id: z
-    .string({ required_error: "Business ID is required" })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? "Business ID is required" : "Business ID must be a string",
+    })
     .trim()
     .regex(/^[a-fA-F0-9]{24}$/, "Business ID must be a valid 24-character ObjectId"),
 });
@@ -127,14 +133,10 @@ export const createBusinessSchema = z
     name: cleanRequiredString("Business name", 2, 150),
     designation: cleanOptionalString("Designation", 120).optional(),
     category: z.enum(BUSINESS_CATEGORIES, {
-      errorMap: () => ({
-        message: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
-      }),
+      error: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
     }),
     kshetra: z.enum(INDORE_KSHETRAS, {
-      errorMap: () => ({
-        message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-      }),
+      error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
     }),
     description: cleanOptionalString("Description", 600).optional(),
     address: cleanOptionalString("Business address", 300).optional(),
@@ -158,16 +160,12 @@ export const updateBusinessSchema = z
     designation: cleanOptionalString("Designation", 120).optional(),
     category: z
       .enum(BUSINESS_CATEGORIES, {
-        errorMap: () => ({
-          message: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
-        }),
+        error: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
       })
       .optional(),
     kshetra: z
       .enum(INDORE_KSHETRAS, {
-        errorMap: () => ({
-          message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-        }),
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
     description: cleanOptionalString("Description", 600).optional(),
@@ -213,16 +211,12 @@ export const listPublicBusinessesQuerySchema = z
       .optional(),
     category: z
       .enum(BUSINESS_CATEGORIES, {
-        errorMap: () => ({
-          message: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
-        }),
+        error: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
       })
       .optional(),
     kshetra: z
       .enum(INDORE_KSHETRAS, {
-        errorMap: () => ({
-          message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-        }),
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
     product: z

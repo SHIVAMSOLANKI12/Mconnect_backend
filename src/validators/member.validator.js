@@ -25,7 +25,10 @@ function isValidHttpUrl(value) {
 
 const cleanRequiredString = (fieldName, min, max) =>
   z
-    .string({ required_error: `${fieldName} is required` })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? `${fieldName} is required` : `${fieldName} must be a string`,
+    })
     .transform(sanitizeText)
     .refine((val) => val.length >= min, {
       message: `${fieldName} must be at least ${min} characters`,
@@ -129,9 +132,7 @@ export const createMemberProfileSchema = z
     fullName: cleanRequiredString("Full name", 2, 120),
     gotra: cleanRequiredString("Gotra", 2, 80),
     kshetra: z.enum(INDORE_KSHETRAS, {
-      errorMap: () => ({
-        message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-      }),
+      error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
     }),
     abmmId: optionalAbmmId.optional(),
     mobile: optionalMobile.optional(),
@@ -154,9 +155,7 @@ export const updateMemberProfileSchema = z
     gotra: cleanRequiredString("Gotra", 2, 80).optional(),
     kshetra: z
       .enum(INDORE_KSHETRAS, {
-        errorMap: () => ({
-          message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-        }),
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
     abmmId: optionalAbmmId.optional(),
@@ -218,16 +217,12 @@ export const listMembersQuerySchema = z
       .optional(),
     kshetra: z
       .enum(INDORE_KSHETRAS, {
-        errorMap: () => ({
-          message: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-        }),
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
     businessCategory: z
       .enum(BUSINESS_CATEGORIES, {
-        errorMap: () => ({
-          message: `Business category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
-        }),
+        error: `Business category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
       })
       .optional(),
     page: positiveIntQuery(1, 1, 10000, "page"),
@@ -242,7 +237,10 @@ export const listMembersQuerySchema = z
  */
 export const memberIdParamSchema = z.object({
   id: z
-    .string({ required_error: "Member ID is required" })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? "Member ID is required" : "Member ID must be a string",
+    })
     .trim()
     .regex(/^[a-fA-F0-9]{24}$/, "Member ID must be a valid 24-character ObjectId"),
 });

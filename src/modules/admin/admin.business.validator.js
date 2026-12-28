@@ -18,7 +18,10 @@ function sanitizeText(value) {
 
 const cleanRequiredString = (fieldName, min, max) =>
   z
-    .string({ required_error: `${fieldName} is required` })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? `${fieldName} is required` : `${fieldName} must be a string`,
+    })
     .transform(sanitizeText)
     .refine((val) => val.length >= min, {
       message: `${fieldName} must be at least ${min} characters`,
@@ -77,7 +80,10 @@ const optionalBooleanQuery = (fieldLabel) =>
 
 const objectIdString = (label) =>
   z
-    .string({ required_error: `${label} is required` })
+    .string({
+      error: (issue) =>
+        issue.input === undefined ? `${label} is required` : `${label} must be a string`,
+    })
     .trim()
     .regex(/^[a-fA-F0-9]{24}$/, `${label} must be a valid 24-character ObjectId`);
 
@@ -117,7 +123,7 @@ export const adminListBusinessesQuerySchema = z
 export const adminBusinessApprovalSchema = z
   .object({
     decision: z.enum(["approved", "rejected"], {
-      errorMap: () => ({ message: "Decision must be 'approved' or 'rejected'" }),
+      error: "Decision must be 'approved' or 'rejected'",
     }),
     reason: cleanOptionalString("Reason", 300).optional(),
   })
@@ -125,7 +131,7 @@ export const adminBusinessApprovalSchema = z
   .superRefine((data, ctx) => {
     if (data.decision === "rejected" && (!data.reason || data.reason.length < 3)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["reason"],
         message: "A rejection reason (at least 3 characters) is required when rejecting a business",
       });
@@ -135,7 +141,7 @@ export const adminBusinessApprovalSchema = z
 export const adminBusinessAccountStatusSchema = z
   .object({
     status: z.enum(ADMIN_BUSINESS_ACCOUNT_STATUS_LIST, {
-      errorMap: () => ({ message: "Status must be 'active' or 'archived'" }),
+      error: "Status must be 'active' or 'archived'",
     }),
     reason: cleanOptionalString("Reason", 300).optional(),
   })
