@@ -127,6 +127,16 @@ function createInMemoryStores({ onBeforeRefreshCreate } = {}) {
 
   const OtpSessionModel = {
     async create(payload) {
+      if (
+        payload.status === OTP_SESSION_STATUSES.RESERVING &&
+        otpSessions.some(
+          (s) => s.email === payload.email && s.status === OTP_SESSION_STATUSES.RESERVING
+        )
+      ) {
+        const err = new Error("Duplicate reserving session");
+        err.code = 11000;
+        throw err;
+      }
       const id = payload._id ? payload._id.toString() : createObjectId();
       const doc = {
         ...payload,
@@ -139,6 +149,12 @@ function createInMemoryStores({ onBeforeRefreshCreate } = {}) {
       };
       otpSessions.push(doc);
       return doc;
+    },
+    async deleteOne(query) {
+      const idx = otpSessions.findIndex((s) => matchesFilter(s, query));
+      if (idx < 0) return { deletedCount: 0 };
+      otpSessions.splice(idx, 1);
+      return { deletedCount: 1 };
     },
     findOne(query) {
       return {

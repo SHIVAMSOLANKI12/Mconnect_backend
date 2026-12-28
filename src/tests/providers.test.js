@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEmailService } from "../services/email.service.js";
-import { createTwilioService } from "../services/twilio.service.js";
 
 describe("email.service (Nodemailer Gmail SMTP)", () => {
   const configuredSmtp = {
@@ -116,15 +115,5 @@ describe("email.service (Nodemailer Gmail SMTP)", () => {
 
     await expect(service.verifyConnection()).resolves.toEqual({ ok: true });
     expect(verify).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("twilio.service (legacy unused wrapper)", () => {
-  it("throws 503 OTP_PROVIDER_NOT_CONFIGURED when unconfigured", async () => {
-    const service = createTwilioService({ isConfigured: false });
-    await expect(service.sendVerificationOtp("+919826099881")).rejects.toMatchObject({
-      statusCode: 503,
-      code: "OTP_PROVIDER_NOT_CONFIGURED",
-    });
   });
 });

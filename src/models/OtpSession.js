@@ -75,6 +75,14 @@ const otpSessionSchema = new mongoose.Schema(
 
 otpSessionSchema.index({ email: 1, purpose: 1, status: 1, createdAt: -1 });
 otpSessionSchema.index({ email: 1, createdAt: -1 });
+// F10: At most one concurrent in-flight OTP send reservation per normalized email
+otpSessionSchema.index(
+  { email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: OTP_SESSION_STATUSES.RESERVING },
+  }
+);
 // Automatic MongoDB TTL cleanup once expiresAt passes
 otpSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 

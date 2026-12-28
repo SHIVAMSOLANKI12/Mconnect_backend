@@ -93,6 +93,8 @@ const rawEnvSchema = z.object({
   OTP_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
   OTP_RATE_LIMIT_MAX_IP: positiveIntFromEnv(10, 1, 1000),
   OTP_RATE_LIMIT_MAX_EMAIL: positiveIntFromEnv(5, 1, 100),
+  AUTH_SESSION_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
+  AUTH_SESSION_RATE_LIMIT_MAX: positiveIntFromEnv(60, 1, 5000),
   DIRECTORY_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(60 * 1000, 1000, 60 * 60 * 1000),
   DIRECTORY_RATE_LIMIT_MAX: positiveIntFromEnv(60, 1, 10000),
   PROFILE_WRITE_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
@@ -110,6 +112,49 @@ const rawEnvSchema = z.object({
   QR_MUTATION_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
   QR_GENERATE_RATE_LIMIT_MAX: positiveIntFromEnv(20, 1, 500),
   QR_REGENERATE_RATE_LIMIT_MAX: positiveIntFromEnv(10, 1, 200),
+  QR_SCAN_HMAC_SECRET: optionalTrimmed(),
+  QR_SCAN_DEDUPE_WINDOW_SECONDS: positiveIntFromEnv(3600, 60, 86400),
+  QR_SCAN_RATE_LIMIT_WINDOW_MS: positiveIntFromEnv(60 * 1000, 1000, 60 * 60 * 1000),
+  QR_SCAN_RATE_LIMIT_MAX_IP: positiveIntFromEnv(20, 1, 10000),
+  QR_SCAN_RATE_LIMIT_MAX_BUSINESS: positiveIntFromEnv(60, 1, 10000),
+  NOTIFICATION_WORKER_ENABLED: booleanFromEnv(false),
+  NOTIFICATION_POLL_INTERVAL_MS: positiveIntFromEnv(15000, 1000, 3600000),
+  NOTIFICATION_WORKER_CONCURRENCY: positiveIntFromEnv(2, 1, 20),
+  NOTIFICATION_LEASE_DURATION_MS: positiveIntFromEnv(120000, 30000, 600000),
+  NOTIFICATION_MAX_ATTEMPTS: positiveIntFromEnv(5, 1, 10),
+  NOTIFICATION_MAX_EMAILS_PER_HOUR: positiveIntFromEnv(20, 1, 1000),
+  NOTIFICATION_MAX_EMAILS_PER_DAY: positiveIntFromEnv(100, 1, 10000),
+  NOTIFICATION_RECONCILE_BATCH_SIZE: positiveIntFromEnv(25, 1, 200),
+  NOTIFICATION_RECONCILE_LAG_MS: positiveIntFromEnv(90000, 0, 600000),
+  NOTIFICATION_DIGEST_HOUR_IST: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? 9 : Number(v.trim())))
+    .refine((v) => Number.isInteger(v) && v >= 0 && v <= 23, {
+      message: "must be an integer between 0 and 23",
+    }),
+  NOTIFICATION_DIGEST_MINUTE_IST: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? 0 : Number(v.trim())))
+    .refine((v) => Number.isInteger(v) && v >= 0 && v <= 59, {
+      message: "must be an integer between 0 and 59",
+    }),
+  ANALYTICS_TIMEZONE: z
+    .string()
+    .optional()
+    .transform((val) => (val && val.trim() ? val.trim() : "Asia/Kolkata"))
+    .refine(
+      (tz) => {
+        try {
+          new Intl.DateTimeFormat("en-CA", { timeZone: tz });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: "must be a valid IANA timezone name (e.g. Asia/Kolkata)" }
+    ),
   QR_PUBLIC_BASE_URL: optionalTrimmed().refine(
     (val) => val === "" || normalizeQrPublicBaseUrl(val) !== null,
     {
@@ -215,12 +260,36 @@ export function validateEnv(
     missingRequired.push("COOKIE_SECURE: must be true when COOKIE_SAME_SITE=none");
   }
 
+  // F9: Wildcard CORS origins cannot be safely combined with credentialed requests
+  if (parsed.CORS_CREDENTIALS && parsed.CORS_ORIGINS.includes("*")) {
+    missingRequired.push(
+      "CORS_ORIGINS: wildcard '*' is forbidden when CORS_CREDENTIALS=true"
+    );
+  }
+
   if ((requireDb || isProduction) && !parsed.MONGODB_URI) {
     missingRequired.push("MONGODB_URI: required in production or strict mode");
   }
 
   if (isProduction && !parsed.QR_PUBLIC_BASE_URL) {
     missingRequired.push("QR_PUBLIC_BASE_URL: required HTTPS base URL in production");
+  }
+
+  if (parsed.QR_SCAN_HMAC_SECRET) {
+    if (parsed.QR_SCAN_HMAC_SECRET.length < 32) {
+      missingRequired.push("QR_SCAN_HMAC_SECRET: must be at least 32 characters when provided");
+    }
+    if (
+      (parsed.JWT_ACCESS_SECRET && parsed.QR_SCAN_HMAC_SECRET === parsed.JWT_ACCESS_SECRET) ||
+      (parsed.JWT_REFRESH_SECRET && parsed.QR_SCAN_HMAC_SECRET === parsed.JWT_REFRESH_SECRET) ||
+      (parsed.OTP_HASH_SECRET && parsed.QR_SCAN_HMAC_SECRET === parsed.OTP_HASH_SECRET)
+    ) {
+      missingRequired.push("QR_SCAN_HMAC_SECRET: must differ from JWT and OTP secrets");
+    }
+  } else if (isProduction) {
+    missingRequired.push(
+      "QR_SCAN_HMAC_SECRET: required (minimum 32 characters) in production"
+    );
   }
 
   if (requireAuthProviders || isProduction) {
@@ -237,8 +306,23 @@ export function validateEnv(
     ) {
       missingRequired.push("JWT_REFRESH_SECRET: must differ from JWT_ACCESS_SECRET");
     }
-    if (parsed.OTP_HASH_SECRET && parsed.OTP_HASH_SECRET.length < 32) {
-      missingRequired.push("OTP_HASH_SECRET: must be at least 32 characters when provided");
+    if (parsed.OTP_HASH_SECRET) {
+      if (parsed.OTP_HASH_SECRET.length < 32) {
+        missingRequired.push("OTP_HASH_SECRET: must be at least 32 characters when provided");
+      }
+      if (
+        (parsed.JWT_ACCESS_SECRET && parsed.OTP_HASH_SECRET === parsed.JWT_ACCESS_SECRET) ||
+        (parsed.JWT_REFRESH_SECRET && parsed.OTP_HASH_SECRET === parsed.JWT_REFRESH_SECRET) ||
+        (parsed.QR_SCAN_HMAC_SECRET && parsed.OTP_HASH_SECRET === parsed.QR_SCAN_HMAC_SECRET)
+      ) {
+        missingRequired.push(
+          "OTP_HASH_SECRET: must differ from JWT and QR scan HMAC secrets"
+        );
+      }
+    } else if (isProduction) {
+      missingRequired.push(
+        "OTP_HASH_SECRET: required dedicated secret (minimum 32 characters) in production"
+      );
     }
     if (!parsed.SMTP_HOST) {
       missingRequired.push("SMTP_HOST: required in production for Email OTP");
@@ -278,7 +362,10 @@ export function validateEnv(
       parsed.SMTP_PASS &&
       parsed.SMTP_FROM_EMAIL
   );
-  const otpHashSecret = parsed.OTP_HASH_SECRET || parsed.JWT_REFRESH_SECRET;
+  // F13: Never fall back to JWT_REFRESH_SECRET in production
+  const otpHashSecret = isProduction
+    ? parsed.OTP_HASH_SECRET
+    : parsed.OTP_HASH_SECRET || parsed.JWT_REFRESH_SECRET;
 
   return Object.freeze({
     nodeEnv: parsed.NODE_ENV,
@@ -305,6 +392,8 @@ export function validateEnv(
       otpWindowMs: parsed.OTP_RATE_LIMIT_WINDOW_MS,
       otpMaxIp: parsed.OTP_RATE_LIMIT_MAX_IP,
       otpMaxEmail: parsed.OTP_RATE_LIMIT_MAX_EMAIL,
+      authSessionWindowMs: parsed.AUTH_SESSION_RATE_LIMIT_WINDOW_MS,
+      authSessionMax: parsed.AUTH_SESSION_RATE_LIMIT_MAX,
       directoryWindowMs: parsed.DIRECTORY_RATE_LIMIT_WINDOW_MS,
       directoryMax: parsed.DIRECTORY_RATE_LIMIT_MAX,
       profileWriteWindowMs: parsed.PROFILE_WRITE_RATE_LIMIT_WINDOW_MS,
@@ -322,6 +411,9 @@ export function validateEnv(
       qrMutationWindowMs: parsed.QR_MUTATION_RATE_LIMIT_WINDOW_MS,
       qrGenerateMax: parsed.QR_GENERATE_RATE_LIMIT_MAX,
       qrRegenerateMax: parsed.QR_REGENERATE_RATE_LIMIT_MAX,
+      qrScanWindowMs: parsed.QR_SCAN_RATE_LIMIT_WINDOW_MS,
+      qrScanMaxIp: parsed.QR_SCAN_RATE_LIMIT_MAX_IP,
+      qrScanMaxBusiness: parsed.QR_SCAN_RATE_LIMIT_MAX_BUSINESS,
     }),
     business: Object.freeze({
       maxActivePerMember: parsed.MAX_ACTIVE_BUSINESSES_PER_MEMBER,
@@ -331,6 +423,26 @@ export function validateEnv(
         ? normalizeQrPublicBaseUrl(parsed.QR_PUBLIC_BASE_URL)
         : null,
       isConfigured: Boolean(parsed.QR_PUBLIC_BASE_URL),
+    }),
+    qrScan: Object.freeze({
+      hmacSecret: parsed.QR_SCAN_HMAC_SECRET || null,
+      isConfigured: Boolean(parsed.QR_SCAN_HMAC_SECRET),
+      dedupeWindowSeconds: parsed.QR_SCAN_DEDUPE_WINDOW_SECONDS,
+      analyticsTimezone: parsed.ANALYTICS_TIMEZONE,
+    }),
+    notifications: Object.freeze({
+      enabled: parsed.NOTIFICATION_WORKER_ENABLED,
+      pollIntervalMs: parsed.NOTIFICATION_POLL_INTERVAL_MS,
+      concurrency: parsed.NOTIFICATION_WORKER_CONCURRENCY,
+      leaseDurationMs: parsed.NOTIFICATION_LEASE_DURATION_MS,
+      maxAttempts: parsed.NOTIFICATION_MAX_ATTEMPTS,
+      maxEmailsPerHour: parsed.NOTIFICATION_MAX_EMAILS_PER_HOUR,
+      maxEmailsPerDay: parsed.NOTIFICATION_MAX_EMAILS_PER_DAY,
+      reconcileBatchSize: parsed.NOTIFICATION_RECONCILE_BATCH_SIZE,
+      reconcileLagMs: parsed.NOTIFICATION_RECONCILE_LAG_MS,
+      digestHourIst: parsed.NOTIFICATION_DIGEST_HOUR_IST,
+      digestMinuteIst: parsed.NOTIFICATION_DIGEST_MINUTE_IST,
+      analyticsTimezone: parsed.ANALYTICS_TIMEZONE,
     }),
     trustProxy: parsed.TRUST_PROXY,
     logLevel: parsed.LOG_LEVEL,

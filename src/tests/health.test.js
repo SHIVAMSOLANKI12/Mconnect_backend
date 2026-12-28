@@ -220,6 +220,72 @@ describe("GET /api/v1/health", () => {
         "application/json"
       ].schema.$ref
     ).toBe("#/components/schemas/AdminRevokeQrResponse");
+
+    // Phase 5.1: Explicit QR scan tracking OpenAPI route
+    const scanOp = res.body.paths["/api/v1/businesses/qr/{token}/scan"].post;
+    expect(scanOp).toBeDefined();
+    expect(scanOp.responses["202"].content["application/json"].schema.$ref).toBe(
+      "#/components/schemas/RecordQrScanResponse"
+    );
+    expect(scanOp.responses["200"].content["application/json"].schema.$ref).toBe(
+      "#/components/schemas/RecordQrScanResponse"
+    );
+    for (const status of ["400", "401", "403", "404", "429", "503"]) {
+      expect(scanOp.responses[status].content["application/json"].schema.$ref).toBe(
+        "#/components/schemas/ErrorResponse"
+      );
+    }
+
+    // Phase 5.2: Owner QR analytics & scan history OpenAPI routes
+    for (const [p, schemaRef] of [
+      ["/api/v1/businesses/mine/{id}/analytics", "#/components/schemas/BusinessAnalyticsResponse"],
+      ["/api/v1/businesses/mine/{id}/scans", "#/components/schemas/BusinessScansResponse"],
+    ]) {
+      const op = res.body.paths[p].get;
+      expect(op).toBeDefined();
+      expect(op.security).toBeDefined();
+      expect(op.responses["200"].content["application/json"].schema.$ref).toBe(schemaRef);
+      for (const status of ["400", "401", "403", "404", "429"]) {
+        expect(op.responses[status].content["application/json"].schema.$ref).toBe(
+          "#/components/schemas/ErrorResponse"
+        );
+      }
+    }
+
+    // Phase 5.3: Owner business notification preference OpenAPI routes
+    for (const [p, method] of [
+      ["/api/v1/businesses/mine/{id}/notifications", "get"],
+      ["/api/v1/businesses/mine/{id}/notifications", "patch"],
+    ]) {
+      const op = res.body.paths[p][method];
+      expect(op).toBeDefined();
+      expect(op.security).toBeDefined();
+      expect(op.responses["200"].content["application/json"].schema.$ref).toBe(
+        "#/components/schemas/BusinessNotificationsResponse"
+      );
+      for (const status of ["400", "401", "403", "404", "429"]) {
+        expect(op.responses[status].content["application/json"].schema.$ref).toBe(
+          "#/components/schemas/ErrorResponse"
+        );
+      }
+    }
+
+    // Phase 5.4: Super Admin QR Analytics & Notification Monitoring OpenAPI routes
+    for (const [p, schemaRef] of [
+      ["/api/v1/admin/analytics/qr/overview", "#/components/schemas/AdminQrOverviewResponse"],
+      ["/api/v1/admin/analytics/qr/businesses", "#/components/schemas/AdminQrBusinessesResponse"],
+      ["/api/v1/admin/analytics/qr/notifications", "#/components/schemas/AdminQrNotificationsResponse"],
+    ]) {
+      const op = res.body.paths[p].get;
+      expect(op).toBeDefined();
+      expect(op.security).toBeDefined();
+      expect(op.responses["200"].content["application/json"].schema.$ref).toBe(schemaRef);
+      for (const status of ["400", "401", "403", "429"]) {
+        expect(op.responses[status].content["application/json"].schema.$ref).toBe(
+          "#/components/schemas/ErrorResponse"
+        );
+      }
+    }
   });
 
   it("returns standardized 404 JSON payload for unknown routes", async () => {

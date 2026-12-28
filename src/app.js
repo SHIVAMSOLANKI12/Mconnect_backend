@@ -6,17 +6,24 @@ import swaggerUi from "swagger-ui-express";
 import { buildCorsOptions } from "./config/cors.js";
 import { getEnv } from "./config/env.js";
 import { buildSwaggerSpec } from "./config/swagger.js";
-import { createAuthenticateMiddleware } from "./middlewares/authenticate.js";
+import {
+  createAuthenticateMiddleware,
+  createOptionalAuthenticateMiddleware,
+} from "./middlewares/authenticate.js";
 import { createErrorHandler } from "./middlewares/errorHandler.js";
 import { notFoundHandler } from "./middlewares/notFound.js";
 import { createApiRateLimiter } from "./middlewares/rateLimiter.js";
 import { requestLogger } from "./middlewares/requestLogger.js";
 import { rejectDangerousKeys } from "./middlewares/sanitizeInput.js";
 import { createApiRouter } from "./routes/index.js";
+import { createAdminAnalyticsService } from "./modules/admin/admin.analytics.service.js";
 import { createAdminAuditService } from "./modules/admin/admin.audit.service.js";
 import { createAdminBusinessService } from "./modules/admin/admin.business.service.js";
 import { createAdminService } from "./modules/admin/admin.service.js";
 import { createBusinessService } from "./modules/business/business.service.js";
+import { createAnalyticsService } from "./modules/scan/analytics.service.js";
+import { createNotificationService } from "./modules/scan/notification.service.js";
+import { createScanService } from "./modules/scan/scan.service.js";
 import { createAuthService } from "./services/auth.service.js";
 import { createEmailService } from "./services/email.service.js";
 import { createMemberService } from "./services/member.service.js";
@@ -59,6 +66,38 @@ export function createApp(envOverride, deps = {}) {
       maxActiveBusinesses: env.business?.maxActivePerMember,
       runInTransaction: deps.runInTransaction,
     });
+  const scanService =
+    deps.scanService ||
+    createScanService({
+      BusinessModel: deps.BusinessModel,
+      QrScanEventModel: deps.QrScanEventModel,
+      QrScanDedupeStateModel: deps.QrScanDedupeStateModel,
+      qrScanConfig: env.qrScan,
+      runInTransaction: deps.runInTransaction,
+      nowProvider: deps.nowProvider,
+    });
+  const analyticsService =
+    deps.analyticsService ||
+    createAnalyticsService({
+      BusinessModel: deps.BusinessModel,
+      QrScanEventModel: deps.QrScanEventModel,
+      analyticsTimezone: env.qrScan?.analyticsTimezone,
+      nowProvider: deps.nowProvider,
+    });
+  const notificationService =
+    deps.notificationService ||
+    createNotificationService({
+      BusinessModel: deps.BusinessModel,
+      MemberModel: deps.MemberModel,
+      UserModel: deps.UserModel,
+      QrScanEventModel: deps.QrScanEventModel,
+      NotificationJobModel: deps.NotificationJobModel,
+      NotificationScheduleModel: deps.NotificationScheduleModel,
+      NotificationQuotaModel: deps.NotificationQuotaModel,
+      notificationConfig: env.notifications,
+      runInTransaction: deps.runInTransaction,
+      nowProvider: deps.nowProvider,
+    });
   const auditService =
     deps.auditService || createAdminAuditService({ AuditLogModel: deps.AuditLogModel });
   const adminService =
@@ -79,9 +118,22 @@ export function createApp(envOverride, deps = {}) {
       maxActiveBusinesses: env.business?.maxActivePerMember,
       runInTransaction: deps.runInTransaction,
     });
+  const adminAnalyticsService =
+    deps.adminAnalyticsService ||
+    createAdminAnalyticsService({
+      BusinessModel: deps.BusinessModel,
+      QrScanEventModel: deps.QrScanEventModel,
+      NotificationJobModel: deps.NotificationJobModel,
+      NotificationQuotaModel: deps.NotificationQuotaModel,
+      notificationConfig: env.notifications,
+      nowProvider: deps.nowProvider,
+    });
   const authenticate =
     deps.authenticate ||
     createAuthenticateMiddleware({ tokenService, UserModel: deps.UserModel });
+  const optionalAuthenticate =
+    deps.optionalAuthenticate ||
+    createOptionalAuthenticateMiddleware({ tokenService, UserModel: deps.UserModel });
 
   app.locals.services = {
     emailService,
@@ -89,9 +141,13 @@ export function createApp(envOverride, deps = {}) {
     authService,
     memberService,
     businessService,
+    scanService,
+    analyticsService,
+    notificationService,
     auditService,
     adminService,
     adminBusinessService,
+    adminAnalyticsService,
   };
 
   // Disable X-Powered-By header
@@ -108,7 +164,7 @@ export function createApp(envOverride, deps = {}) {
   // (malformed JSON 400, dangerous key 400, global rate limit 429, admin auth/RBAC 401/403).
   const escapedPrefix = env.apiPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const qrPathPattern = new RegExp(
-    `^${escapedPrefix}(?:/businesses/mine/[^/]+/qr(?:/regenerate)?|/businesses/qr/[^/]+|/admin/businesses/[^/]+/qr)/?$`,
+    `^${escapedPrefix}(?:/businesses/mine/[^/]+/(?:qr(?:/regenerate)?|analytics|scans|notifications)|/businesses/qr/[^/]+(?:/scan)?|/admin/businesses/[^/]+/qr|/admin/analytics/qr/(?:overview|businesses|notifications))/?$`,
     "i"
   );
   app.use((req, res, next) => {
@@ -168,11 +224,16 @@ export function createApp(envOverride, deps = {}) {
       authService,
       memberService,
       businessService,
+      scanService,
+      analyticsService,
+      notificationService,
       adminService,
       adminBusinessService,
+      adminAnalyticsService,
       auditService,
       tokenService,
       authenticate,
+      optionalAuthenticate,
     })
   );
 

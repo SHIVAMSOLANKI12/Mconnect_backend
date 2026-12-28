@@ -45,7 +45,7 @@ function assertObjectId(id) {
  * - Linked Member exists, belongs to the same ownerUserId, approvalStatus === "approved"
  * Projects strictly minimal fields from `users` and `members` (never emails, mobiles, addresses, or secrets).
  */
-const PUBLIC_ELIGIBILITY_LOOKUP_STAGES = [
+export const PUBLIC_ELIGIBILITY_LOOKUP_STAGES = [
   {
     $lookup: {
       from: COLLECTIONS.USERS,

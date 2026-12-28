@@ -66,6 +66,31 @@ const businessVisibilitySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const businessNotificationPreferencesSchema = new mongoose.Schema(
+  {
+    qrScanAlertsEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    qrScanAlertFrequency: {
+      type: String,
+      enum: ["cooldown", "daily_digest"],
+      default: "cooldown",
+    },
+    cooldownMinutes: {
+      type: Number,
+      default: 60,
+      min: 15,
+      max: 1440,
+      validate: {
+        validator: Number.isInteger,
+        message: "cooldownMinutes must be an integer",
+      },
+    },
+  },
+  { _id: false }
+);
+
 /**
  * Community Business / Vyapar listing (`businesses` collection).
  * One `Member` / `User` may own multiple businesses (max 10 active).
@@ -202,6 +227,12 @@ const businessSchema = new mongoose.Schema(
       type: businessVisibilitySchema,
       default: () => ({}),
     },
+    // Optional owner notification preferences (Phase 5.3). Hidden from public APIs & default toJSON().
+    notificationPreferences: {
+      type: businessNotificationPreferencesSchema,
+      default: undefined,
+      select: false,
+    },
     // Backend-controlled primary flag (not client-writable in Phase 4.2)
     isPrimary: {
       type: Boolean,
@@ -271,6 +302,7 @@ const businessSchema = new mongoose.Schema(
         delete ret.approvalReviewedBy;
         delete ret.migratedFromMemberId;
         delete ret.qrCodeValue;
+        delete ret.notificationPreferences;
         return ret;
       },
     },

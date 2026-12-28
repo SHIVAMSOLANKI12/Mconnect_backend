@@ -11,6 +11,7 @@ import {
   validateParams,
   validateQuery,
 } from "../../validators/auth.validator.js";
+import { createAdminAnalyticsRouter } from "./admin.analytics.routes.js";
 import { createAdminBusinessRouter } from "./admin.business.routes.js";
 import { createAdminController } from "./admin.controller.js";
 import {
@@ -382,6 +383,7 @@ export function createAdminRouter({
   env,
   adminService,
   adminBusinessService,
+  adminAnalyticsService,
   auditService,
   authenticate,
 }) {
@@ -401,6 +403,17 @@ export function createAdminRouter({
         adminBusinessService,
         readLimiter,
         writeLimiter,
+      })
+    );
+  }
+
+  // Super Admin QR Analytics & Notification Monitoring routes (Phase 5.4, strictly read-only)
+  if (adminAnalyticsService) {
+    router.use(
+      "/analytics/qr",
+      createAdminAnalyticsRouter({
+        adminAnalyticsService,
+        readLimiter,
       })
     );
   }

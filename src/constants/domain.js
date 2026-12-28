@@ -80,6 +80,7 @@ export const OTP_PROVIDERS = Object.freeze({
 });
 
 export const OTP_SESSION_STATUSES = Object.freeze({
+  RESERVING: "reserving",
   PENDING: "pending",
   APPROVED: "approved",
   EXPIRED: "expired",
@@ -99,11 +100,17 @@ export const COLLECTIONS = Object.freeze({
   EMAIL_LOGS: "email_logs",
   ADMIN_SETTINGS: "admin_settings",
   AUDIT_LOGS: "audit_logs",
+  QR_SCAN_EVENTS: "qr_scan_events",
+  QR_SCAN_DEDUPE_STATE: "qr_scan_dedupe_state",
+  NOTIFICATION_JOBS: "notification_jobs",
+  NOTIFICATION_SCHEDULES: "notification_schedules",
+  NOTIFICATION_QUOTA: "notification_quota",
 });
 
 export const HTTP_STATUS = Object.freeze({
   OK: 200,
   CREATED: 201,
+  ACCEPTED: 202,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,

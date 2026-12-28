@@ -1004,6 +1004,376 @@ export function buildSwaggerSpec(env) {
               },
             },
           },
+          RecordQrScanRequest: {
+            type: "object",
+            additionalProperties: false,
+            required: ["clientEventId"],
+            properties: {
+              clientEventId: {
+                type: "string",
+                format: "uuid",
+                description: "Client-generated UUID v4 unique per visit; reuse on retries for 365-day idempotency.",
+                example: "550e8400-e29b-41d4-a716-446655440000",
+              },
+              source: {
+                type: "string",
+                enum: ["mobile_app", "web_fallback", "unknown"],
+                default: "unknown",
+                description: "Client-reported attribution (not verified device identity).",
+              },
+              anonVisitorKey: {
+                type: "string",
+                format: "uuid",
+                description: "Optional random UUID v4 persisted locally for anonymous deduplication.",
+              },
+            },
+          },
+          RecordQrScanResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "QR visit recorded" },
+              data: {
+                type: "object",
+                description: "Never exposes event IDs, visitor hashes, owner IDs, dedupe state, or raw QR tokens.",
+                properties: {
+                  accepted: { type: "boolean", example: true },
+                  counted: { type: "boolean", example: true },
+                },
+              },
+            },
+          },
+          BusinessAnalyticsRetention: {
+            type: "object",
+            properties: {
+              retentionDays: { type: "integer", example: 365 },
+              partiallyRetained: { type: "boolean", example: false },
+              earliestAvailableAt: { type: "string", format: "date-time" },
+              requestedFrom: { type: "string", format: "date", example: "2026-12-22" },
+              effectiveFrom: { type: "string", format: "date", example: "2026-12-22" },
+            },
+          },
+          BusinessAnalyticsResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business QR analytics retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businessId: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+                  timezone: { type: "string", example: "Asia/Kolkata" },
+                  range: {
+                    type: "object",
+                    properties: {
+                      from: { type: "string", format: "date", example: "2026-12-22" },
+                      to: { type: "string", format: "date", example: "2026-12-28" },
+                    },
+                  },
+                  summary: {
+                    type: "object",
+                    properties: {
+                      qualifiedVisits: { type: "integer", example: 42 },
+                      todayQualifiedVisits: { type: "integer", example: 6 },
+                      averageDailyQualifiedVisits: { type: "number", example: 6 },
+                      averageDailyApproximateUniqueVisitors: { type: "number", example: 4.43 },
+                    },
+                  },
+                  dailyTrend: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        date: { type: "string", format: "date", example: "2026-12-28" },
+                        qualifiedVisits: { type: "integer", example: 6 },
+                        approximateUniqueVisitors: { type: "integer", example: 4 },
+                      },
+                    },
+                  },
+                  sourceBreakdown: {
+                    type: "object",
+                    properties: {
+                      mobile_app: { type: "integer", example: 30 },
+                      web_fallback: { type: "integer", example: 10 },
+                      unknown: { type: "integer", example: 2 },
+                    },
+                  },
+                  retentionDays: { type: "integer", example: 365 },
+                  retention: { $ref: "#/components/schemas/BusinessAnalyticsRetention" },
+                },
+              },
+            },
+          },
+          BusinessScansResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business QR scan history retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businessId: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+                  timezone: { type: "string", example: "Asia/Kolkata" },
+                  range: {
+                    type: "object",
+                    properties: {
+                      from: { type: "string", format: "date", example: "2026-12-22" },
+                      to: { type: "string", format: "date", example: "2026-12-28" },
+                    },
+                  },
+                  retentionDays: { type: "integer", example: 365 },
+                  retention: { $ref: "#/components/schemas/BusinessAnalyticsRetention" },
+                  scans: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      description: "Never exposes visitor hashes, clientEventId, user IDs, anonymous IDs, IPs, or raw QR tokens.",
+                      properties: {
+                        id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f99" },
+                        occurredAt: { type: "string", format: "date-time" },
+                        source: { type: "string", enum: ["mobile_app", "web_fallback", "unknown"] },
+                      },
+                    },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          UpdateBusinessNotificationsRequest: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              qrScanAlertsEnabled: { type: "boolean", example: true },
+              qrScanAlertFrequency: {
+                type: "string",
+                enum: ["cooldown", "daily_digest"],
+                example: "cooldown",
+              },
+              cooldownMinutes: {
+                type: "integer",
+                minimum: 15,
+                maximum: 1440,
+                example: 60,
+              },
+            },
+          },
+          BusinessNotificationsResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Notification preferences retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businessId: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+                  qrScanAlertsEnabled: { type: "boolean", example: false },
+                  qrScanAlertFrequency: {
+                    type: "string",
+                    enum: ["cooldown", "daily_digest"],
+                    example: "cooldown",
+                  },
+                  cooldownMinutes: { type: "integer", example: 60 },
+                },
+              },
+            },
+          },
+          AdminQrOverviewResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Platform QR analytics overview retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  timezone: { type: "string", example: "Asia/Kolkata" },
+                  range: {
+                    type: "object",
+                    properties: {
+                      from: { type: "string", format: "date" },
+                      to: { type: "string", format: "date" },
+                    },
+                  },
+                  retention: { $ref: "#/components/schemas/BusinessAnalyticsRetention" },
+                  summary: {
+                    type: "object",
+                    properties: {
+                      totalBusinesses: { type: "integer", example: 120 },
+                      approvedBusinesses: { type: "integer", example: 95 },
+                      businessesWithQr: { type: "integer", example: 80 },
+                      scannableBusinesses: { type: "integer", example: 74 },
+                      businessesWithQualifiedVisits: { type: "integer", example: 42 },
+                      qualifiedVisits: { type: "integer", example: 510 },
+                      todayQualifiedVisits: { type: "integer", example: 35 },
+                      averageDailyQualifiedVisits: { type: "number", example: 72.86 },
+                    },
+                  },
+                  dailyTrend: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        date: { type: "string", format: "date" },
+                        qualifiedVisits: { type: "integer" },
+                      },
+                    },
+                  },
+                  sourceBreakdown: {
+                    type: "object",
+                    properties: {
+                      mobile_app: { type: "integer" },
+                      web_fallback: { type: "integer" },
+                      unknown: { type: "integer" },
+                    },
+                  },
+                  topBusinesses: {
+                    type: "array",
+                    maxItems: 10,
+                    items: {
+                      type: "object",
+                      properties: {
+                        businessId: { type: "string" },
+                        businessName: { type: "string", nullable: true },
+                        approvalStatus: { type: "string", nullable: true },
+                        isArchived: { type: "boolean", nullable: true },
+                        isMissing: { type: "boolean" },
+                        qualifiedVisits: { type: "integer" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          AdminQrBusinessesResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business QR analytics retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  timezone: { type: "string", example: "Asia/Kolkata" },
+                  range: {
+                    type: "object",
+                    properties: {
+                      from: { type: "string", format: "date" },
+                      to: { type: "string", format: "date" },
+                    },
+                  },
+                  retention: { $ref: "#/components/schemas/BusinessAnalyticsRetention" },
+                  businesses: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        businessId: { type: "string" },
+                        businessName: { type: "string" },
+                        approvalStatus: { type: "string" },
+                        isActive: { type: "boolean" },
+                        isArchived: { type: "boolean" },
+                        hasQr: { type: "boolean" },
+                        isScannable: { type: "boolean" },
+                        qualifiedVisits: { type: "integer" },
+                        lastVisitAt: { type: "string", format: "date-time", nullable: true },
+                        sourceBreakdown: {
+                          type: "object",
+                          properties: {
+                            mobile_app: { type: "integer" },
+                            web_fallback: { type: "integer" },
+                            unknown: { type: "integer" },
+                          },
+                        },
+                        notificationsEnabled: { type: "boolean" },
+                      },
+                    },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          AdminQrNotificationsResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Notification monitoring summary retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  timezone: { type: "string", example: "Asia/Kolkata" },
+                  range: {
+                    type: "object",
+                    properties: {
+                      from: { type: "string", format: "date" },
+                      to: { type: "string", format: "date" },
+                    },
+                  },
+                  retention: { $ref: "#/components/schemas/BusinessAnalyticsRetention" },
+                  queue: {
+                    type: "object",
+                    properties: {
+                      assembling: { type: "integer" },
+                      pending: { type: "integer" },
+                      processing: { type: "integer" },
+                      overduePending: { type: "integer" },
+                      expiredProcessingLeases: { type: "integer" },
+                      unfinishedFinalizations: { type: "integer" },
+                    },
+                  },
+                  recentTerminalOutcomes: {
+                    type: "object",
+                    description: "`sent` means SMTP acceptance recorded by the app, NOT confirmed inbox delivery.",
+                    properties: {
+                      sent: { type: "integer" },
+                      skipped: { type: "integer" },
+                      dead: { type: "integer" },
+                    },
+                  },
+                  preferencesSummary: {
+                    type: "object",
+                    properties: {
+                      businessesWithAlertsEnabled: { type: "integer" },
+                      cooldownModeCount: { type: "integer" },
+                      dailyDigestModeCount: { type: "integer" },
+                    },
+                  },
+                  quota: {
+                    type: "object",
+                    properties: {
+                      hourly: {
+                        type: "object",
+                        properties: {
+                          used: { type: "integer" },
+                          limit: { type: "integer" },
+                          remaining: { type: "integer" },
+                          resetAt: { type: "string", format: "date-time" },
+                          timezone: { type: "string", example: "UTC" },
+                        },
+                      },
+                      daily: {
+                        type: "object",
+                        properties: {
+                          used: { type: "integer" },
+                          limit: { type: "integer" },
+                          remaining: { type: "integer" },
+                          resetAt: { type: "string", format: "date-time" },
+                          timezone: { type: "string", example: "Asia/Kolkata" },
+                        },
+                      },
+                    },
+                  },
+                  worker: {
+                    type: "object",
+                    properties: {
+                      configuredEnabled: { type: "boolean" },
+                      runtimeHealth: { type: "string", example: "unknown" },
+                    },
+                  },
+                },
+              },
+            },
+          },
           OwnerBusinessResponse: {
             type: "object",
             properties: {

@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import { logger } from "../config/logger.js";
 import { sanitizeQrPath } from "../utils/qr.js";
 
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
 /**
  * Assigns a correlation request ID and logs structured HTTP request completion metadata.
  */
 export function requestLogger(req, res, next) {
   const incomingId = req.headers["x-request-id"];
-  const requestId =
-    typeof incomingId === "string" && incomingId.trim() ? incomingId.trim() : randomUUID();
+  const trimmedId = typeof incomingId === "string" ? incomingId.trim() : "";
+  const requestId = SAFE_REQUEST_ID_RE.test(trimmedId) ? trimmedId : randomUUID();
 
   req.id = requestId;
   res.setHeader("X-Request-Id", requestId);

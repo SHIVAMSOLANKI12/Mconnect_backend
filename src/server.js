@@ -3,8 +3,10 @@ import { createApp } from "./app.js";
 import { connectDatabase, disconnectDatabase } from "./config/db.js";
 import { getEnv } from "./config/env.js";
 import { logger } from "./config/logger.js";
+import { createNotificationWorker } from "./jobs/notificationWorker.js";
 
 let server = null;
+let notificationWorker = null;
 let isShuttingDown = false;
 
 async function gracefulShutdown(signal, exitCode = 0) {
@@ -14,6 +16,10 @@ async function gracefulShutdown(signal, exitCode = 0) {
   logger.info({ signal }, "Received shutdown signal; closing resources gracefully");
 
   try {
+    if (notificationWorker) {
+      await notificationWorker.stop();
+    }
+
     if (server) {
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -60,6 +66,19 @@ async function bootstrap() {
 
   const app = createApp(env);
   server = http.createServer(app);
+  // F13: Explicit HTTP server timeout hardening (headersTimeout > keepAliveTimeout)
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
+  server.requestTimeout = 30000;
+
+  if (env.notifications?.enabled && dbStatus.connected && env.smtp.isConfigured) {
+    notificationWorker = createNotificationWorker({
+      notificationService: app.locals.services.notificationService,
+      emailService: app.locals.services.emailService,
+      config: env.notifications,
+    });
+    notificationWorker.start();
+  }
 
   server.listen(env.port, () => {
     logger.info(

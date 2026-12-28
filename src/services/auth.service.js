@@ -76,9 +76,11 @@ export function createAuthService({
     }
 
     const now = Date.now();
+    const nowDate = new Date(now);
     const cooldownMs = env.otp.resendCooldownSeconds * 1000;
+    const reservationExpiry = new Date(now + cooldownMs);
 
-    // Enforce per-email resend cooldown across all purposes so cooldown cannot be bypassed
+    // Enforce per-email resend cooldown across all active/historical sends
     const latestAnyPurpose = await OtpSessionModel.findOne({
       email: normalizedEmail,
     }).sort({ createdAt: -1 });
@@ -103,13 +105,67 @@ export function createAuthService({
       secret: env.otp.hashSecret,
     });
 
+    // F10: Atomically reserve in-flight send eligibility per email using partial unique index
+    // (`status: "reserving"`) BEFORE calling SMTP (SMTP never runs inside a MongoDB transaction).
+    // If a crashed reservation has expired, reclaim it atomically.
+    let reservation = await OtpSessionModel.findOneAndUpdate(
+      {
+        email: normalizedEmail,
+        status: OTP_SESSION_STATUSES.RESERVING,
+        expiresAt: { $lte: nowDate },
+      },
+      {
+        $set: {
+          purpose,
+          provider: OTP_PROVIDERS.SMTP,
+          providerMessageId: null,
+          otpHash,
+          attempts: 0,
+          maxAttempts: env.otp.maxAttempts,
+          expiresAt: reservationExpiry,
+          verifiedAt: null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!reservation) {
+      try {
+        reservation = await OtpSessionModel.create({
+          email: normalizedEmail,
+          purpose,
+          provider: OTP_PROVIDERS.SMTP,
+          providerMessageId: null,
+          otpHash,
+          attempts: 0,
+          maxAttempts: env.otp.maxAttempts,
+          status: OTP_SESSION_STATUSES.RESERVING,
+          expiresAt: reservationExpiry,
+          verifiedAt: null,
+        });
+      } catch (err) {
+        if (err?.code === 11000) {
+          throw new AppError(
+            `Please wait ${env.otp.resendCooldownSeconds} second(s) before requesting another OTP.`,
+            HTTP_STATUS.TOO_MANY_REQUESTS,
+            {
+              code: "OTP_RESEND_COOLDOWN",
+              details: { retryAfterSeconds: env.otp.resendCooldownSeconds },
+            }
+          );
+        }
+        throw err;
+      }
+    }
+
     const emailContent = buildOtpEmailContent({
       code: otpCode,
       purpose,
       expiresInSeconds: env.otp.sessionTtlSeconds,
     });
 
-    // Deliver email via SMTP first; on delivery failure, do not invalidate existing valid session
+    // Deliver email via SMTP OUTSIDE any DB transaction; on delivery failure, release ONLY the
+    // reservation doc so any previously valid `pending` OTP session remains intact.
     let sendResult;
     try {
       sendResult = await emailService.sendEmail({
@@ -119,6 +175,37 @@ export function createAuthService({
         html: emailContent.html,
       });
     } catch (err) {
+      // Keep reservation briefly on timeout/ambiguous outcome to discourage spam retries;
+      // mark failed immediately on definite rejections.
+      const isTimeout = err?.code === "EMAIL_PROVIDER_TIMEOUT";
+      if (isTimeout) {
+        await OtpSessionModel.findOneAndUpdate(
+          { _id: reservation._id, status: OTP_SESSION_STATUSES.RESERVING },
+          {
+            $set: {
+              status: OTP_SESSION_STATUSES.FAILED,
+              expiresAt: reservationExpiry,
+            },
+          },
+          { new: true }
+        );
+      } else if (typeof OtpSessionModel.deleteOne === "function") {
+        await OtpSessionModel.deleteOne({
+          _id: reservation._id,
+          status: OTP_SESSION_STATUSES.RESERVING,
+        });
+      } else {
+        await OtpSessionModel.findOneAndUpdate(
+          { _id: reservation._id, status: OTP_SESSION_STATUSES.RESERVING },
+          {
+            $set: {
+              status: OTP_SESSION_STATUSES.FAILED,
+              expiresAt: nowDate,
+            },
+          },
+          { new: true }
+        );
+      }
       logger.warn(
         {
           provider: "smtp",
@@ -148,18 +235,22 @@ export function createAuthService({
 
     const expiresAt = new Date(now + env.otp.sessionTtlSeconds * 1000);
 
-    await OtpSessionModel.create({
-      email: normalizedEmail,
-      purpose,
-      provider: OTP_PROVIDERS.SMTP,
-      providerMessageId: sendResult?.messageId || null,
-      otpHash,
-      attempts: 0,
-      maxAttempts: env.otp.maxAttempts,
-      status: OTP_SESSION_STATUSES.PENDING,
-      expiresAt,
-      verifiedAt: null,
-    });
+    // Activate reservation into the verifiable `pending` OTP session (releases unique reserving slot)
+    await OtpSessionModel.findOneAndUpdate(
+      {
+        _id: reservation._id,
+        status: OTP_SESSION_STATUSES.RESERVING,
+      },
+      {
+        $set: {
+          status: OTP_SESSION_STATUSES.PENDING,
+          providerMessageId: sendResult?.messageId || null,
+          otpHash,
+          expiresAt,
+        },
+      },
+      { new: true }
+    );
 
     logger.info(
       {

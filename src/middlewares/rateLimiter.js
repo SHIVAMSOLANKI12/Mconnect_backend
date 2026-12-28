@@ -165,6 +165,43 @@ export function createQrResolveRateLimiter(rateLimitConfig) {
 }
 
 /**
+ * Rate limiter for public Business QR scan tracking keyed by client IP.
+ * Runs BEFORE database lookup to drop abusive bursts cheaply.
+ */
+export function createQrScanIpRateLimiter(rateLimitConfig) {
+  return rateLimit({
+    windowMs: rateLimitConfig.qrScanWindowMs || 60 * 1000,
+    max: rateLimitConfig.qrScanMaxIp || 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: rateLimitJsonHandler(
+      "Too many QR scan tracking requests from this IP. Please try again shortly.",
+      "RATE_LIMIT_EXCEEDED"
+    ),
+  });
+}
+
+/**
+ * Rate limiter for public Business QR scan tracking keyed by resolved business ID.
+ * MUST run ONLY after token validation and eligible business resolution so invalid
+ * random tokens never create unbounded in-memory keys and raw tokens never appear in keys.
+ */
+export function createQrScanBusinessRateLimiter(rateLimitConfig) {
+  return rateLimit({
+    windowMs: rateLimitConfig.qrScanWindowMs || 60 * 1000,
+    max: rateLimitConfig.qrScanMaxBusiness || 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) =>
+      req.resolvedScanBusinessId ? `scan-biz:${req.resolvedScanBusinessId}` : `ip:${req.ip}`,
+    handler: rateLimitJsonHandler(
+      "Too many QR scan tracking requests for this business. Please try again shortly.",
+      "RATE_LIMIT_EXCEEDED"
+    ),
+  });
+}
+
+/**
  * Rate limiter for owner explicit QR generation endpoint keyed by authenticated user ID.
  */
 export function createQrGenerateRateLimiter(rateLimitConfig) {
@@ -209,6 +246,22 @@ export function createDirectoryRateLimiter(rateLimitConfig) {
     legacyHeaders: false,
     handler: rateLimitJsonHandler(
       "Too many directory requests. Please try again shortly.",
+      "RATE_LIMIT_EXCEEDED"
+    ),
+  });
+}
+
+/**
+ * Rate limiter for cookie-authenticated session endpoints (/auth/refresh, /auth/logout).
+ */
+export function createAuthSessionRateLimiter(rateLimitConfig) {
+  return rateLimit({
+    windowMs: rateLimitConfig.authSessionWindowMs || 15 * 60 * 1000,
+    max: rateLimitConfig.authSessionMax || 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: rateLimitJsonHandler(
+      "Too many session requests. Please try again later.",
       "RATE_LIMIT_EXCEEDED"
     ),
   });

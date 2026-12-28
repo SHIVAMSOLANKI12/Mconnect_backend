@@ -13,12 +13,14 @@ const httpUrlValidator = {
     if (!value) return true;
     try {
       const parsed = new URL(value);
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      if (parsed.username || parsed.password) return false;
+      return true;
     } catch {
       return false;
     }
   },
-  message: "URL must use http:// or https://",
+  message: "URL must be a valid http:// or https:// URL without embedded credentials",
 };
 
 const businessSchema = new mongoose.Schema(

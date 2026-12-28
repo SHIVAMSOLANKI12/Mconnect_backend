@@ -17,7 +17,10 @@ export function buildCorsOptions(corsConfig) {
         return callback(null, true);
       }
 
-      if (allowedOrigins.has("*") || allowedOrigins.has(origin)) {
+      if (
+        (!corsConfig.credentials && allowedOrigins.has("*")) ||
+        allowedOrigins.has(origin)
+      ) {
         return callback(null, true);
       }
 

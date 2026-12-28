@@ -61,3 +61,23 @@ export function createAuthenticateMiddleware({ tokenService, UserModel = User })
     }
   };
 }
+
+/**
+ * Optional JWT authentication middleware for public endpoints accepting logged-in visitors
+ * (e.g. POST /api/v1/businesses/qr/:token/scan).
+ *
+ * - If Authorization header is completely absent (`undefined`), continues anonymously.
+ * - If Authorization header IS supplied (including empty string, malformed, invalid, expired,
+ *   deleted user, or blocked account), validates strictly and rejects with 401/403 —
+ *   NEVER silently degrades invalid credentials to anonymous.
+ * - Unverified email accounts with valid JWTs are permitted per `authenticate` middleware policy.
+ */
+export function createOptionalAuthenticateMiddleware({ tokenService, UserModel = User }) {
+  const strictAuthenticate = createAuthenticateMiddleware({ tokenService, UserModel });
+  return (req, res, next) => {
+    if (req.headers.authorization === undefined) {
+      return next();
+    }
+    return strictAuthenticate(req, res, next);
+  };
+}

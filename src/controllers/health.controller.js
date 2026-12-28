@@ -8,7 +8,16 @@ import { HTTP_STATUS } from "../constants/domain.js";
  */
 export function getHealthStatus(env) {
   return (_req, res) => {
-    const database = getDatabaseStatus();
+    const rawDatabase = getDatabaseStatus();
+    // F12: Never expose raw MongoDB error text on unauthenticated production health checks
+    const database =
+      env.isProduction && "error" in rawDatabase
+        ? {
+            configured: rawDatabase.configured,
+            connected: rawDatabase.connected,
+            status: rawDatabase.status,
+          }
+        : rawDatabase;
 
     res.status(HTTP_STATUS.OK).json({
       success: true,

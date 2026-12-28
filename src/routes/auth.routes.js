@@ -1,14 +1,40 @@
 import { Router } from "express";
+import { HTTP_STATUS } from "../constants/domain.js";
 import { createAuthController } from "../controllers/auth.controller.js";
 import {
+  createAuthSessionRateLimiter,
   createOtpEmailRateLimiter,
   createOtpIpRateLimiter,
 } from "../middlewares/rateLimiter.js";
+import { AppError } from "../utils/AppError.js";
 import {
   sendOtpSchema,
   validateBody,
   verifyOtpSchema,
 } from "../validators/auth.validator.js";
+
+/**
+ * F10 CSRF defense-in-depth for cookie-authenticated routes (/refresh, /logout).
+ * - Rejects any request carrying an untrusted `Origin` header (never allows cross-site cookie CSRF).
+ * - Permits requests without an `Origin` header (e.g., native React Native / server-to-server clients).
+ *   Note: absence of `Origin` does not prove a trusted client; stronger CSRF protection for browsers
+ *   with `SameSite=None` would require a custom header or double-submit token contract.
+ */
+function createTrustedOriginMiddleware(corsConfig) {
+  const allowedOrigins = new Set(corsConfig?.origins || []);
+  const allowWildcard = !corsConfig?.credentials && allowedOrigins.has("*");
+
+  return (req, _res, next) => {
+    const origin = req.headers.origin;
+    if (!origin) return next();
+    if (allowWildcard || allowedOrigins.has(origin)) return next();
+    return next(
+      new AppError("Untrusted request origin", HTTP_STATUS.FORBIDDEN, {
+        code: "CSRF_ORIGIN_DENIED",
+      })
+    );
+  };
+}
 
 /**
  * @openapi
@@ -208,6 +234,8 @@ export function createAuthRouter({ env, authService, tokenService, authenticate 
 
   const otpIpLimiter = createOtpIpRateLimiter(env.rateLimit);
   const otpEmailLimiter = createOtpEmailRateLimiter(env.rateLimit);
+  const authSessionLimiter = createAuthSessionRateLimiter(env.rateLimit);
+  const verifyTrustedOrigin = createTrustedOriginMiddleware(env.cors);
 
   router.post(
     "/send-otp",
@@ -225,11 +253,11 @@ export function createAuthRouter({ env, authService, tokenService, authenticate 
     controller.verifyOtp
   );
 
-  router.post("/refresh", controller.refresh);
+  router.post("/refresh", authSessionLimiter, verifyTrustedOrigin, controller.refresh);
 
   router.get("/me", authenticate, controller.me);
 
-  router.post("/logout", controller.logout);
+  router.post("/logout", authSessionLimiter, verifyTrustedOrigin, controller.logout);
 
   return router;
 }

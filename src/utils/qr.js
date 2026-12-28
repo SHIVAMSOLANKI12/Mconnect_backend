@@ -73,7 +73,15 @@ export function buildQrPayload(normalizedBaseUrl, token) {
   return `${cleanBase}/b/${token}`;
 }
 
-const SENSITIVE_QR_KEYS = new Set(["qrcodevalue", "qrpayload", "qrtoken"]);
+const SENSITIVE_QR_KEYS = new Set([
+  "qrcodevalue",
+  "qrpayload",
+  "qrtoken",
+  "anonvisitorkey",
+  "dedupekey",
+  "dedupehash",
+  "dailyvisitorhash",
+]);
 
 /**
  * Redacts opaque QR tokens from request URLs before logging (`requestLogger` & `errorHandler`).
@@ -95,7 +103,10 @@ export function sanitizeQrPath(url) {
         return `${prefix}[REDACTED]`;
       }
     )
-    .replace(/([?&](?:qrCodeValue|qrPayload|qrToken|token)=)([^&#]*)/gi, "$1[REDACTED]");
+    .replace(
+      /([?&](?:qrCodeValue|qrPayload|qrToken|token|anonVisitorKey|dedupeKey|dedupeHash|dailyVisitorHash)=)([^&#]*)/gi,
+      "$1[REDACTED]"
+    );
 }
 
 function redactQrText(text) {
@@ -103,7 +114,7 @@ function redactQrText(text) {
   return sanitizeQrPath(text)
     .replace(/(\/b\/)([A-Za-z0-9_-]{8,})/gi, "$1[REDACTED]")
     .replace(
-      /((?:qrCodeValue|qrPayload|qrToken)["']?\s*[:=]\s*["']?)([^"',}\s]+)/gi,
+      /((?:qrCodeValue|qrPayload|qrToken|anonVisitorKey|dedupeKey|dedupeHash|dailyVisitorHash)["']?\s*[:=]\s*["']?)([^"',}\s]+)/gi,
       "$1[REDACTED]"
     );
 }

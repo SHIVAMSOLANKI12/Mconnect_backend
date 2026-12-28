@@ -13,6 +13,7 @@ const VALID_PROD_ENV = {
   SWAGGER_ENABLED: "false",
   JWT_ACCESS_SECRET: "a".repeat(40),
   JWT_REFRESH_SECRET: "b".repeat(40),
+  OTP_HASH_SECRET: "o".repeat(40),
   SMTP_HOST: "smtp.gmail.com",
   SMTP_PORT: "587",
   SMTP_SECURE: "false",
@@ -22,6 +23,7 @@ const VALID_PROD_ENV = {
   COOKIE_SECURE: "true",
   COOKIE_SAME_SITE: "none",
   QR_PUBLIC_BASE_URL: "https://mconnect.example.com",
+  QR_SCAN_HMAC_SECRET: "s".repeat(40),
 };
 
 describe("validateEnv", () => {
@@ -121,5 +123,8 @@ describe("validateEnv", () => {
     ]);
     expect(env.swagger.enabled).toBe(false);
     expect(env.qr.publicBaseUrl).toBe("https://mconnect.example.com");
+    expect(env.qrScan.isConfigured).toBe(true);
+    expect(env.qrScan.dedupeWindowSeconds).toBe(3600);
+    expect(env.qrScan.analyticsTimezone).toBe("Asia/Kolkata");
   });
 });
