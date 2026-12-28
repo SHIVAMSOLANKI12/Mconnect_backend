@@ -1,0 +1,1148 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import swaggerJsdoc from "swagger-jsdoc";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+/**
+ * Generates the OpenAPI 3.0 specification for MConnect Backend API.
+ * Uses forward slashes in globs so swagger-jsdoc discovers files reliably on Windows.
+ */
+export function buildSwaggerSpec(env) {
+  const routesGlob = path.resolve(__dirname, "../routes/*.js").replace(/\\/g, "/");
+  const moduleRoutesGlob = path
+    .resolve(__dirname, "../modules/**/*.routes.js")
+    .replace(/\\/g, "/");
+
+  return swaggerJsdoc({
+    definition: {
+      openapi: "3.0.3",
+      info: {
+        title: "MConnect Backend API",
+        version: "1.0.0",
+        description:
+          "Versioned REST API for MConnect – ABMM Digital Card & Community Vyapar. Includes Email OTP authentication (Gmail SMTP via Nodemailer), HS256 JWT access tokens, atomically rotating HttpOnly refresh cookies, RBAC middleware, Member Profile & Directory APIs (Phase 3.1–3.3), and isolated Admin Member Management & Audit Log APIs (Phase 3.4).",
+      },
+      servers: [
+        {
+          url: `http://localhost:${env.port}`,
+          description: "Local development server",
+        },
+      ],
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: "http",
+            scheme: "bearer",
+            bearerFormat: "JWT",
+            description:
+              "Short-lived HS256 JWT access token returned by `/api/v1/auth/verify-otp` and `/api/v1/auth/refresh`.",
+          },
+          refreshCookie: {
+            type: "apiKey",
+            in: "cookie",
+            name: "mconnect_refresh_token",
+            description: "HttpOnly rotating refresh token cookie scoped to `/api/v1/auth`.",
+          },
+        },
+        schemas: {
+          SendOtpRequest: {
+            type: "object",
+            required: ["email", "purpose"],
+            properties: {
+              email: {
+                type: "string",
+                format: "email",
+                example: "member@example.com",
+                description: "User email address (normalized to lowercase).",
+              },
+              purpose: {
+                type: "string",
+                enum: ["login", "registration"],
+                example: "registration",
+              },
+            },
+          },
+          VerifyOtpRequest: {
+            type: "object",
+            required: ["email", "code", "purpose"],
+            properties: {
+              email: {
+                type: "string",
+                format: "email",
+                example: "member@example.com",
+              },
+              code: {
+                type: "string",
+                example: "482910",
+                description: "6-digit verification code sent by email.",
+              },
+              purpose: {
+                type: "string",
+                enum: ["login", "registration"],
+                example: "registration",
+              },
+              mobile: {
+                type: "string",
+                nullable: true,
+                example: "9826099881",
+                description:
+                  "Optional contact mobile number collected during registration. Stored as UNVERIFIED (mobileVerifiedAt remains null).",
+              },
+            },
+          },
+          SafeUser: {
+            type: "object",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f70" },
+              email: { type: "string", format: "email", example: "member@example.com" },
+              emailVerifiedAt: { type: "string", format: "date-time", nullable: true },
+              mobile: { type: "string", nullable: true, example: "+919826099881" },
+              mobileVerifiedAt: {
+                type: "string",
+                format: "date-time",
+                nullable: true,
+                example: null,
+                description: "Always null until a future mobile verification mechanism is implemented.",
+              },
+              role: {
+                type: "string",
+                enum: ["community_member", "business_owner", "directory_admin"],
+                example: "community_member",
+              },
+              status: {
+                type: "string",
+                enum: ["active", "blocked"],
+                example: "active",
+              },
+            },
+          },
+          AuthTokenResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Login successful" },
+              data: {
+                type: "object",
+                properties: {
+                  accessToken: { type: "string" },
+                  expiresIn: { type: "string", example: "15m" },
+                  expiresInSeconds: { type: "integer", example: 900 },
+                  isNewUser: { type: "boolean", example: false },
+                  user: { $ref: "#/components/schemas/SafeUser" },
+                },
+              },
+            },
+          },
+          MemberBusiness: {
+            type: "object",
+            properties: {
+              name: { type: "string", example: "Laddha Textiles & Trading Co." },
+              designation: { type: "string", example: "Founder & Managing Director" },
+              category: {
+                type: "string",
+                enum: [
+                  "",
+                  "Textiles & Garments",
+                  "Jewellery & Gems",
+                  "Hardware & Building",
+                  "Electronics & IT",
+                  "Grocery & Dry Fruits",
+                  "Healthcare & Pharma",
+                  "Food, Sweets & Cafe",
+                  "Professional Services",
+                  "Automobile & Transport",
+                  "General Retail & Others",
+                ],
+                example: "Textiles & Garments",
+              },
+              address: { type: "string", example: "Shop 24, M.T. Cloth Market, Indore, MP" },
+              mapUrl: { type: "string", example: "https://maps.google.com/?q=MT+Cloth+Market+Indore" },
+              website: { type: "string", example: "https://example.com" },
+              products: {
+                type: "array",
+                items: { type: "string" },
+                example: ["Chanderi Silk Sarees", "Maheshwari Handloom"],
+              },
+            },
+          },
+          MemberVisibility: {
+            type: "object",
+            properties: {
+              showMobile: { type: "boolean", default: false },
+              showHomeAddress: { type: "boolean", default: false },
+              showBusinessInfo: { type: "boolean", default: true },
+              showProfilePhoto: { type: "boolean", default: true },
+            },
+          },
+          CreateMemberProfileRequest: {
+            type: "object",
+            required: ["fullName", "gotra", "kshetra"],
+            additionalProperties: false,
+            properties: {
+              fullName: { type: "string", example: "Rajat Laddha" },
+              gotra: { type: "string", example: "Laddha (Maheshwari)" },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+                example: "Annapurna",
+              },
+              abmmId: { type: "string", nullable: true, example: "ABMM-MP-2024-8891" },
+              mobile: { type: "string", nullable: true, example: "9826099881" },
+              homeAddress: { type: "string", example: "42, Usha Nagar Extension, Indore" },
+              homeMapUrl: { type: "string", example: "https://maps.google.com/?q=Annapurna+Road+Indore" },
+              profilePhoto: { type: "string", example: "https://example.com/photo.jpg" },
+              cardTheme: {
+                type: "string",
+                enum: ["royal-gold-navy", "heritage-maroon", "emerald-green", "onyx-titanium"],
+                example: "royal-gold-navy",
+              },
+              business: { $ref: "#/components/schemas/MemberBusiness" },
+              visibility: { $ref: "#/components/schemas/MemberVisibility" },
+            },
+          },
+          UpdateMemberProfileRequest: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              fullName: { type: "string" },
+              gotra: { type: "string" },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+              },
+              abmmId: { type: "string", nullable: true },
+              mobile: { type: "string", nullable: true },
+              homeAddress: { type: "string" },
+              homeMapUrl: { type: "string" },
+              profilePhoto: { type: "string" },
+              cardTheme: {
+                type: "string",
+                enum: ["royal-gold-navy", "heritage-maroon", "emerald-green", "onyx-titanium"],
+              },
+              business: { $ref: "#/components/schemas/MemberBusiness" },
+              visibility: { $ref: "#/components/schemas/MemberVisibility" },
+            },
+          },
+          MemberProfile: {
+            type: "object",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f71" },
+              fullName: { type: "string", example: "Rajat Laddha" },
+              gotra: { type: "string", example: "Laddha (Maheshwari)" },
+              kshetra: { type: "string", example: "Annapurna" },
+              abmmId: { type: "string", nullable: true, example: "ABMM-MP-2024-8891" },
+              mobile: { type: "string", nullable: true, example: "+919826099881" },
+              homeAddress: { type: "string" },
+              homeMapUrl: { type: "string" },
+              profilePhoto: { type: "string" },
+              cardTheme: { type: "string", example: "royal-gold-navy" },
+              business: { $ref: "#/components/schemas/MemberBusiness" },
+              visibility: { $ref: "#/components/schemas/MemberVisibility" },
+              approvalStatus: {
+                type: "string",
+                enum: ["pending", "approved", "rejected"],
+                example: "pending",
+              },
+              rejectionReason: { type: "string", example: "" },
+              approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+              resubmittedAt: { type: "string", format: "date-time", nullable: true },
+              createdAt: { type: "string", format: "date-time" },
+              updatedAt: { type: "string", format: "date-time" },
+            },
+          },
+          AdminAccountSummary: {
+            type: "object",
+            properties: {
+              id: { type: "string", nullable: true, example: "676a6b8c4e1a2b3c4d5e6f70" },
+              email: { type: "string", format: "email", nullable: true, example: "member@example.com" },
+              emailVerifiedAt: { type: "string", format: "date-time", nullable: true },
+              mobileVerifiedAt: { type: "string", format: "date-time", nullable: true },
+              role: {
+                type: "string",
+                nullable: true,
+                enum: ["community_member", "business_owner", "directory_admin"],
+              },
+              status: {
+                type: "string",
+                nullable: true,
+                enum: ["active", "blocked"],
+              },
+              lastLoginAt: { type: "string", format: "date-time", nullable: true },
+            },
+          },
+          AdminMember: {
+            type: "object",
+            description: "Admin member view. Never exposes homeAddress, homeMapUrl, mobile, passwords, tokens, or OTP hashes.",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f71" },
+              fullName: { type: "string", example: "Rajat Laddha" },
+              gotra: { type: "string", example: "Laddha (Maheshwari)" },
+              kshetra: { type: "string", example: "Annapurna" },
+              abmmId: { type: "string", nullable: true, example: "ABMM-MP-2024-8891" },
+              profilePhoto: { type: "string" },
+              cardTheme: { type: "string", example: "royal-gold-navy" },
+              business: { $ref: "#/components/schemas/MemberBusiness" },
+              visibility: {
+                type: "object",
+                properties: {
+                  showMobile: { type: "boolean" },
+                  showHomeAddress: { type: "boolean", example: false },
+                  showBusinessInfo: { type: "boolean" },
+                  showProfilePhoto: { type: "boolean" },
+                },
+              },
+              approvalStatus: {
+                type: "string",
+                enum: ["pending", "approved", "rejected"],
+              },
+              rejectionReason: { type: "string" },
+              approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+              resubmittedAt: { type: "string", format: "date-time", nullable: true },
+              createdAt: { type: "string", format: "date-time", nullable: true },
+              updatedAt: { type: "string", format: "date-time", nullable: true },
+              account: { $ref: "#/components/schemas/AdminAccountSummary" },
+            },
+          },
+          AdminMembersListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Admin members list retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  members: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/AdminMember" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          AdminMemberDetailResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Admin member details retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  member: { $ref: "#/components/schemas/AdminMember" },
+                },
+              },
+            },
+          },
+          AdminApprovalResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Member profile approved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  member: {
+                    type: "object",
+                    properties: {
+                      id: { type: "string" },
+                      approvalStatus: { type: "string", enum: ["pending", "approved", "rejected"] },
+                      rejectionReason: { type: "string" },
+                      approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          AdminAccountStatusResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "User account blocked and active sessions revoked" },
+              data: {
+                type: "object",
+                properties: {
+                  memberId: { type: "string" },
+                  accountId: { type: "string" },
+                  accountStatus: { type: "string", enum: ["active", "blocked"] },
+                  memberApprovalStatus: { type: "string", enum: ["pending", "approved", "rejected"] },
+                  revokedTokensCount: { type: "integer", example: 2 },
+                },
+              },
+            },
+          },
+          AdminUpdateMemberResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Member profile updated by admin" },
+              data: {
+                type: "object",
+                properties: {
+                  member: {
+                    type: "object",
+                    properties: {
+                      id: { type: "string" },
+                      fullName: { type: "string" },
+                      gotra: { type: "string" },
+                      kshetra: { type: "string" },
+                      abmmId: { type: "string", nullable: true },
+                      profilePhoto: { type: "string" },
+                      cardTheme: { type: "string" },
+                      business: { $ref: "#/components/schemas/MemberBusiness" },
+                      visibility: {
+                        type: "object",
+                        properties: {
+                          showMobile: { type: "boolean" },
+                          showHomeAddress: { type: "boolean", example: false },
+                          showBusinessInfo: { type: "boolean" },
+                          showProfilePhoto: { type: "boolean" },
+                        },
+                      },
+                      approvalStatus: { type: "string", enum: ["pending", "approved", "rejected"] },
+                      updatedAt: { type: "string", format: "date-time", nullable: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          AuditLogEntry: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              actorUserId: { type: "string" },
+              actorRole: { type: "string", enum: ["community_member", "business_owner", "directory_admin"] },
+              action: {
+                type: "string",
+                enum: [
+                  "MEMBER_APPROVED",
+                  "MEMBER_REJECTED",
+                  "USER_BLOCKED",
+                  "USER_UNBLOCKED",
+                  "MEMBER_UPDATED_BY_ADMIN",
+                  "BUSINESS_APPROVED",
+                  "BUSINESS_REJECTED",
+                  "BUSINESS_ARCHIVED",
+                  "BUSINESS_RESTORED",
+                  "BUSINESS_UPDATED_BY_ADMIN",
+                  "BUSINESS_QR_REVOKED",
+                ],
+              },
+              targetType: { type: "string", enum: ["member", "user", "business"] },
+              targetId: { type: "string" },
+              reason: { type: "string" },
+              changedFields: {
+                type: "array",
+                items: { type: "string" },
+              },
+              metadata: { type: "object", additionalProperties: true },
+              requestId: { type: "string", nullable: true },
+              ip: { type: "string", nullable: true },
+              createdAt: { type: "string", format: "date-time", nullable: true },
+            },
+          },
+          AuditLogsListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Audit logs retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  logs: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/AuditLogEntry" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          AdminBusinessAccountStatusRequest: {
+            type: "object",
+            required: ["status"],
+            additionalProperties: false,
+            properties: {
+              status: { type: "string", enum: ["active", "archived"] },
+              reason: { type: "string", maxLength: 300 },
+            },
+          },
+          AdminUpdateBusinessRequest: {
+            type: "object",
+            additionalProperties: false,
+            description:
+              "Excludes ownership IDs, reviewer metadata, moderation state, archive state, businessPhone/whatsappNumber, QR, counters, and migration fields. Unchanged major fields preserve approval; actual major-field changes on approved businesses reset to pending.",
+            properties: {
+              name: { type: "string", minLength: 2, maxLength: 150 },
+              designation: { type: "string", maxLength: 120 },
+              category: {
+                type: "string",
+                enum: [
+                  "Textiles & Garments",
+                  "Jewellery & Gems",
+                  "Hardware & Building",
+                  "Electronics & IT",
+                  "Grocery & Dry Fruits",
+                  "Healthcare & Pharma",
+                  "Food, Sweets & Cafe",
+                  "Professional Services",
+                  "Automobile & Transport",
+                  "General Retail & Others",
+                ],
+              },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+              },
+              description: { type: "string", maxLength: 600 },
+              address: { type: "string", maxLength: 300 },
+              mapUrl: { type: "string", maxLength: 500 },
+              website: { type: "string", maxLength: 500 },
+              logoUrl: { type: "string", maxLength: 500 },
+              products: {
+                type: "array",
+                maxItems: 30,
+                items: { type: "string", maxLength: 80 },
+              },
+              visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+            },
+          },
+          AdminBusinessSummary: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              name: { type: "string" },
+              designation: { type: "string" },
+              category: { type: "string" },
+              kshetra: { type: "string" },
+              logoUrl: { type: "string" },
+              isPrimary: { type: "boolean" },
+              isActive: { type: "boolean" },
+              archivedAt: { type: "string", format: "date-time", nullable: true },
+              approvalStatus: { type: "string", enum: ["pending", "approved", "rejected"] },
+              rejectionReason: { type: "string" },
+              approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+              resubmittedAt: { type: "string", format: "date-time", nullable: true },
+              createdAt: { type: "string", format: "date-time", nullable: true },
+              updatedAt: { type: "string", format: "date-time", nullable: true },
+              owner: {
+                type: "object",
+                properties: {
+                  id: { type: "string", nullable: true },
+                  fullName: { type: "string", nullable: true },
+                  gotra: { type: "string", nullable: true },
+                  kshetra: { type: "string", nullable: true },
+                  approvalStatus: { type: "string", nullable: true },
+                },
+              },
+              account: {
+                type: "object",
+                properties: {
+                  id: { type: "string", nullable: true },
+                  email: { type: "string", nullable: true },
+                  emailVerifiedAt: { type: "string", format: "date-time", nullable: true },
+                  role: { type: "string", nullable: true },
+                  status: { type: "string", nullable: true },
+                  lastLoginAt: { type: "string", format: "date-time", nullable: true },
+                },
+              },
+            },
+          },
+          AdminBusinessDetail: {
+            allOf: [
+              { $ref: "#/components/schemas/AdminBusinessSummary" },
+              {
+                type: "object",
+                properties: {
+                  description: { type: "string" },
+                  address: { type: "string" },
+                  mapUrl: { type: "string" },
+                  website: { type: "string" },
+                  products: { type: "array", items: { type: "string" } },
+                  businessPhone: { type: "string", nullable: true },
+                  whatsappNumber: { type: "string", nullable: true },
+                  visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+                  approvalReviewedBy: { type: "string", nullable: true },
+                },
+              },
+            ],
+          },
+          AdminBusinessesListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Admin businesses list retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businesses: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/AdminBusinessSummary" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          AdminBusinessDetailResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Admin business details retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  business: { $ref: "#/components/schemas/AdminBusinessDetail" },
+                },
+              },
+            },
+          },
+          AdminBusinessMutation: {
+            type: "object",
+            description:
+              "Controlled Admin mutation response shape matching formatAdminBusinessMutationResult(). Includes approvalReviewedBy; omits businessPhone, whatsappNumber, and createdAt.",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+              name: { type: "string", example: "Laddha Silk Emporium" },
+              designation: { type: "string" },
+              category: { type: "string", example: "Textiles & Garments" },
+              kshetra: { type: "string", example: "Annapurna" },
+              description: { type: "string" },
+              address: { type: "string" },
+              mapUrl: { type: "string" },
+              website: { type: "string" },
+              logoUrl: { type: "string" },
+              products: { type: "array", items: { type: "string" } },
+              visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              isPrimary: { type: "boolean", example: false },
+              isActive: { type: "boolean", example: true },
+              archivedAt: { type: "string", format: "date-time", nullable: true },
+              approvalStatus: {
+                type: "string",
+                enum: ["pending", "approved", "rejected"],
+                example: "pending",
+              },
+              rejectionReason: { type: "string", example: "" },
+              approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+              approvalReviewedBy: { type: "string", nullable: true },
+              resubmittedAt: { type: "string", format: "date-time", nullable: true },
+              updatedAt: { type: "string", format: "date-time", nullable: true },
+            },
+          },
+          AdminBusinessMutationResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Operation completed successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  business: { $ref: "#/components/schemas/AdminBusinessMutation" },
+                },
+              },
+            },
+          },
+          AdminDashboardStatsResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string" },
+              data: {
+                type: "object",
+                properties: {
+                  stats: {
+                    type: "object",
+                    properties: {
+                      totalMembers: { type: "integer", example: 10 },
+                      pendingMembers: { type: "integer", example: 3 },
+                      approvedMembers: { type: "integer", example: 6 },
+                      rejectedMembers: { type: "integer", example: 1 },
+                      blockedAccounts: {
+                        type: "integer",
+                        example: 1,
+                        description: "Counts blocked community_member and business_owner accounts only (excludes directory_admin).",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          AdminApprovalRequest: {
+            type: "object",
+            required: ["decision"],
+            additionalProperties: false,
+            properties: {
+              decision: { type: "string", enum: ["approved", "rejected"] },
+              reason: { type: "string", maxLength: 300 },
+            },
+          },
+          AdminAccountStatusRequest: {
+            type: "object",
+            required: ["status"],
+            additionalProperties: false,
+            properties: {
+              status: { type: "string", enum: ["active", "blocked"] },
+              reason: { type: "string", maxLength: 300 },
+            },
+          },
+          AdminUpdateMemberRequest: {
+            type: "object",
+            additionalProperties: false,
+            description: "Strictly excludes mobile, homeAddress, homeMapUrl, userId, role, status, email, verification fields, and moderation fields.",
+            properties: {
+              fullName: { type: "string" },
+              gotra: { type: "string" },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+              },
+              abmmId: { type: "string", nullable: true },
+              profilePhoto: { type: "string" },
+              cardTheme: {
+                type: "string",
+                enum: ["royal-gold-navy", "heritage-maroon", "emerald-green", "onyx-titanium"],
+              },
+              business: { $ref: "#/components/schemas/MemberBusiness" },
+              visibility: { $ref: "#/components/schemas/MemberVisibility" },
+            },
+          },
+          PaginationMeta: {
+            type: "object",
+            properties: {
+              page: { type: "integer", example: 1 },
+              limit: { type: "integer", example: 20 },
+              total: { type: "integer", example: 42 },
+              totalPages: { type: "integer", example: 3 },
+              hasNextPage: { type: "boolean", example: true },
+              hasPrevPage: { type: "boolean", example: false },
+            },
+          },
+          PublicMember: {
+            type: "object",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f71" },
+              fullName: { type: "string", example: "Rajat Laddha" },
+              gotra: { type: "string", example: "Laddha (Maheshwari)" },
+              kshetra: { type: "string", example: "Annapurna" },
+              abmmId: { type: "string", nullable: true, example: "ABMM-MP-2024-8891" },
+              cardTheme: { type: "string", example: "royal-gold-navy" },
+              profilePhoto: { type: "string", description: "Included only when showProfilePhoto is true." },
+              mobile: {
+                type: "string",
+                description: "Included only when BOTH showMobile is true AND the user's mobile is verified.",
+              },
+              business: {
+                allOf: [{ $ref: "#/components/schemas/MemberBusiness" }],
+                description: "Included only when showBusinessInfo is true.",
+              },
+            },
+          },
+          PublicMembersListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Members directory retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  members: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/PublicMember" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          PublicMemberDetailResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Member details retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  member: { $ref: "#/components/schemas/PublicMember" },
+                },
+              },
+            },
+          },
+          BusinessVisibility: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              showBusinessPhone: { type: "boolean", default: false },
+              showWhatsappNumber: { type: "boolean", default: false },
+              showAddress: { type: "boolean", default: true },
+            },
+          },
+          CreateBusinessRequest: {
+            type: "object",
+            required: ["name", "category", "kshetra"],
+            additionalProperties: false,
+            properties: {
+              name: { type: "string", minLength: 2, maxLength: 150, example: "Laddha Silk Emporium" },
+              designation: { type: "string", maxLength: 120, example: "Founder & Partner" },
+              category: {
+                type: "string",
+                enum: [
+                  "Textiles & Garments",
+                  "Jewellery & Gems",
+                  "Hardware & Building",
+                  "Electronics & IT",
+                  "Grocery & Dry Fruits",
+                  "Healthcare & Pharma",
+                  "Food, Sweets & Cafe",
+                  "Professional Services",
+                  "Automobile & Transport",
+                  "General Retail & Others",
+                ],
+                example: "Textiles & Garments",
+              },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+                example: "Annapurna",
+              },
+              description: { type: "string", maxLength: 600, example: "Wholesale Chanderi & Maheshwari sarees." },
+              address: { type: "string", maxLength: 300, example: "Shop 24, M.T. Cloth Market, Indore" },
+              mapUrl: { type: "string", maxLength: 500, example: "https://maps.google.com/?q=Indore" },
+              website: { type: "string", maxLength: 500, example: "https://example.com" },
+              logoUrl: { type: "string", maxLength: 500, example: "https://example.com/logo.png" },
+              products: {
+                type: "array",
+                maxItems: 30,
+                items: { type: "string", maxLength: 80 },
+                example: ["Chanderi Sarees", "Maheshwari Handloom"],
+              },
+              businessPhone: { type: "string", nullable: true, example: "9826011122" },
+              whatsappNumber: { type: "string", nullable: true, example: "9826011122" },
+              visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+            },
+          },
+          UpdateBusinessRequest: {
+            type: "object",
+            additionalProperties: false,
+            description:
+              "Major fields (`name`, `category`, `address`, `products`, `website`, `mapUrl`) reset an approved business back to `pending`.",
+            properties: {
+              name: { type: "string", minLength: 2, maxLength: 150 },
+              designation: { type: "string", maxLength: 120 },
+              category: {
+                type: "string",
+                enum: [
+                  "Textiles & Garments",
+                  "Jewellery & Gems",
+                  "Hardware & Building",
+                  "Electronics & IT",
+                  "Grocery & Dry Fruits",
+                  "Healthcare & Pharma",
+                  "Food, Sweets & Cafe",
+                  "Professional Services",
+                  "Automobile & Transport",
+                  "General Retail & Others",
+                ],
+              },
+              kshetra: {
+                type: "string",
+                enum: [
+                  "Annapurna",
+                  "Balaji",
+                  "Bijasan",
+                  "Dakshin",
+                  "Hiway",
+                  "Madhya",
+                  "Meghdoot",
+                  "Poorvi",
+                  "Sanyogeetaganj",
+                ],
+              },
+              description: { type: "string", maxLength: 600 },
+              address: { type: "string", maxLength: 300 },
+              mapUrl: { type: "string", maxLength: 500 },
+              website: { type: "string", maxLength: 500 },
+              logoUrl: { type: "string", maxLength: 500 },
+              products: {
+                type: "array",
+                maxItems: 30,
+                items: { type: "string", maxLength: 80 },
+              },
+              businessPhone: { type: "string", nullable: true },
+              whatsappNumber: { type: "string", nullable: true },
+              visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+            },
+          },
+          OwnerBusiness: {
+            type: "object",
+            description:
+              "Controlled owner response. Explicitly excludes ownerUserId, ownerMemberId, approvalReviewedBy, migratedFromMemberId, qrCodeValue, user email, and personal Member mobile/homeAddress.",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+              name: { type: "string", example: "Laddha Silk Emporium" },
+              designation: { type: "string" },
+              category: { type: "string", example: "Textiles & Garments" },
+              kshetra: { type: "string", example: "Annapurna" },
+              description: { type: "string" },
+              address: { type: "string" },
+              mapUrl: { type: "string" },
+              website: { type: "string" },
+              logoUrl: { type: "string" },
+              products: { type: "array", items: { type: "string" } },
+              businessPhone: { type: "string", nullable: true, example: "+919826011122" },
+              whatsappNumber: { type: "string", nullable: true, example: "+919826011122" },
+              visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              isPrimary: { type: "boolean", example: false },
+              isActive: { type: "boolean", example: true },
+              archivedAt: { type: "string", format: "date-time", nullable: true },
+              approvalStatus: {
+                type: "string",
+                enum: ["pending", "approved", "rejected"],
+                example: "pending",
+              },
+              rejectionReason: { type: "string", example: "" },
+              approvalReviewedAt: { type: "string", format: "date-time", nullable: true },
+              resubmittedAt: { type: "string", format: "date-time", nullable: true },
+              createdAt: { type: "string", format: "date-time", nullable: true },
+              updatedAt: { type: "string", format: "date-time", nullable: true },
+            },
+          },
+          OwnerQrState: {
+            type: "object",
+            description: "Never exposes raw `qrCodeValue` as a separate property.",
+            properties: {
+              businessId: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+              hasQr: { type: "boolean", example: true },
+              qrPayload: {
+                type: "string",
+                nullable: true,
+                example: "https://example.com/b/A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+              },
+              isScannable: { type: "boolean", example: true },
+            },
+          },
+          OwnerQrResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business QR status retrieved successfully" },
+              data: { $ref: "#/components/schemas/OwnerQrState" },
+            },
+          },
+          AdminRevokeQrRequest: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              reason: { type: "string", maxLength: 300, example: "Reported QR misuse" },
+            },
+          },
+          AdminRevokeQrResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business QR code revoked successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businessId: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+                  hasQr: { type: "boolean", example: false },
+                  revoked: { type: "boolean", example: true },
+                },
+              },
+            },
+          },
+          OwnerBusinessResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Operation completed successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  business: { $ref: "#/components/schemas/OwnerBusiness" },
+                },
+              },
+            },
+          },
+          PublicBusinessOwner: {
+            type: "object",
+            description: "Safe public owner summary derived from approved matching Member profile (never includes ownerMemberId, ownerUserId, email, mobile, or homeAddress).",
+            properties: {
+              fullName: { type: "string", example: "Rajat Laddha" },
+              gotra: { type: "string", example: "Laddha (Maheshwari)" },
+              kshetra: { type: "string", example: "Annapurna" },
+              profilePhoto: {
+                type: "string",
+                description: "Included only when member visibility.showProfilePhoto is not false and profilePhoto is set.",
+              },
+            },
+          },
+          PublicBusiness: {
+            type: "object",
+            description: "Publicly eligible business projection. Excludes owner IDs, hidden contact fields, personal Member mobile/email/homeAddress, and all moderation/internal fields.",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+              name: { type: "string", example: "Laddha Silk Emporium" },
+              designation: { type: "string", example: "Founder & Partner" },
+              category: { type: "string", example: "Textiles & Garments" },
+              kshetra: { type: "string", example: "Annapurna" },
+              description: { type: "string" },
+              address: {
+                type: "string",
+                description: "Included ONLY when visibility.showAddress is true.",
+              },
+              mapUrl: { type: "string" },
+              website: { type: "string" },
+              logoUrl: { type: "string" },
+              products: { type: "array", items: { type: "string" } },
+              businessPhone: {
+                type: "string",
+                description: "Included ONLY when visibility.showBusinessPhone is true and value is set.",
+              },
+              whatsappNumber: {
+                type: "string",
+                description: "Included ONLY when visibility.showWhatsappNumber is true and value is set.",
+              },
+              isPrimary: { type: "boolean", example: false },
+              owner: { $ref: "#/components/schemas/PublicBusinessOwner" },
+              createdAt: { type: "string", format: "date-time", nullable: true },
+            },
+          },
+          PublicBusinessesListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Businesses directory retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businesses: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/PublicBusiness" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          PublicBusinessDetailResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Business details retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  business: { $ref: "#/components/schemas/PublicBusiness" },
+                },
+              },
+            },
+          },
+          OwnerBusinessesListResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Your businesses retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  businesses: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/OwnerBusiness" },
+                  },
+                  pagination: { $ref: "#/components/schemas/PaginationMeta" },
+                },
+              },
+            },
+          },
+          MemberProfileResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: true },
+              message: { type: "string", example: "Member profile retrieved successfully" },
+              data: {
+                type: "object",
+                properties: {
+                  profile: { $ref: "#/components/schemas/MemberProfile" },
+                },
+              },
+            },
+          },
+          ErrorResponse: {
+            type: "object",
+            properties: {
+              success: { type: "boolean", example: false },
+              message: { type: "string", example: "Route not found" },
+              code: { type: "string", example: "ROUTE_NOT_FOUND" },
+              requestId: { type: "string" },
+              details: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    field: { type: "string" },
+                    message: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    apis: [routesGlob, moduleRoutesGlob],
+  });
+}
