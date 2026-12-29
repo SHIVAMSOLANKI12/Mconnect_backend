@@ -4,6 +4,11 @@ import {
   CARD_THEMES,
   INDORE_KSHETRAS,
 } from "../constants/domain.js";
+import {
+  locationFilterQueryField,
+  locationInputSchema,
+  locationPatchSchema,
+} from "../utils/location.js";
 import { tryNormalizeIndianMobile } from "../utils/phone.js";
 
 function sanitizeText(value) {
@@ -55,20 +60,6 @@ const optionalHttpUrl = (fieldName) =>
     .refine((val) => val === "" || isValidHttpUrl(val), {
       message: `${fieldName} must be a valid http:// or https:// URL`,
     });
-
-const optionalAbmmId = z
-  .union([z.string(), z.null()])
-  .transform((val) => {
-    if (val === null) return null;
-    const cleaned = sanitizeText(val).toUpperCase();
-    return cleaned === "" ? null : cleaned;
-  })
-  .refine((val) => val === null || (val.length >= 2 && val.length <= 50), {
-    message: "ABMM ID must be between 2 and 50 characters",
-  })
-  .refine((val) => val === null || /^[A-Z0-9\-/]+$/.test(val), {
-    message: "ABMM ID may only contain letters, numbers, hyphens, and slashes",
-  });
 
 const optionalMobile = z
   .union([z.string(), z.null()])
@@ -125,16 +116,20 @@ const visibilityInputSchema = z
 
 /**
  * Schema for POST /api/v1/members/profile.
- * `.strict()` rejects unknown or forbidden fields (userId, role, status, email, verification flags).
+ * `.strict()` rejects unknown or forbidden fields (userId, role, status, email,
+ * verification flags, client-supplied memberCode, and removed manual abmmId input).
+ * Accepts structured `location` (new flow) OR legacy `kshetra` (older-client compatibility).
  */
 export const createMemberProfileSchema = z
   .object({
     fullName: cleanRequiredString("Full name", 2, 120),
     gotra: cleanRequiredString("Gotra", 2, 80),
-    kshetra: z.enum(INDORE_KSHETRAS, {
-      error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-    }),
-    abmmId: optionalAbmmId.optional(),
+    kshetra: z
+      .enum(INDORE_KSHETRAS, {
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
+      })
+      .optional(),
+    location: locationInputSchema.optional(),
     mobile: optionalMobile.optional(),
     homeAddress: cleanOptionalString("Home address", 300).optional(),
     homeMapUrl: optionalHttpUrl("Home map URL").optional(),
@@ -143,11 +138,21 @@ export const createMemberProfileSchema = z
     business: businessInputSchema.optional(),
     visibility: visibilityInputSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.location && !data.kshetra) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["location"],
+        message: "Provide a structured location (country, state, city) or a legacy Kshetra",
+      });
+    }
+  });
 
 /**
  * Schema for PATCH /api/v1/members/profile.
- * `.strict()` prevents mass assignment and rejects forbidden fields loudly.
+ * `.strict()` prevents mass assignment and rejects forbidden fields loudly
+ * (including client-supplied `memberCode` and manual `abmmId`).
  */
 export const updateMemberProfileSchema = z
   .object({
@@ -158,7 +163,7 @@ export const updateMemberProfileSchema = z
         error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
-    abmmId: optionalAbmmId.optional(),
+    location: locationPatchSchema.optional(),
     mobile: optionalMobile.optional(),
     homeAddress: cleanOptionalString("Home address", 300).optional(),
     homeMapUrl: optionalHttpUrl("Home map URL").optional(),
@@ -220,6 +225,9 @@ export const listMembersQuerySchema = z
         error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
+    city: locationFilterQueryField("City", 100),
+    state: locationFilterQueryField("State", 80),
+    area: locationFilterQueryField("Area", 120),
     businessCategory: z
       .enum(BUSINESS_CATEGORIES, {
         error: `Business category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,

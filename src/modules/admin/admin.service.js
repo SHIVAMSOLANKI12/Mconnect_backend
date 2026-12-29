@@ -11,6 +11,14 @@ import { RefreshToken } from "../../models/RefreshToken.js";
 import { User } from "../../models/User.js";
 import { AppError } from "../../utils/AppError.js";
 import {
+  applyLocationQueryFilters,
+  buildPublicLocationProjection,
+  formatCoarseLocation,
+  LOCATION_COARSE_FIELDS,
+  mergeLocation,
+  validateMergedLocation,
+} from "../../utils/location.js";
+import {
   ADMIN_APPROVAL_TRANSITIONS,
   AUDIT_ACTIONS,
   AUDIT_TARGET_TYPES,
@@ -37,9 +45,11 @@ function formatAdminMemberView(doc) {
   const account = doc.account || {};
   return {
     id: doc._id.toString(),
+    memberCode: doc.memberCode || null,
     fullName: doc.fullName,
     gotra: doc.gotra,
-    kshetra: doc.kshetra,
+    kshetra: doc.kshetra || null,
+    location: formatCoarseLocation(doc.location),
     abmmId: doc.abmmId || null,
     profilePhoto: doc.profilePhoto || "",
     cardTheme: doc.cardTheme,
@@ -100,11 +110,13 @@ const ADMIN_ACCOUNT_LOOKUP_STAGES = [
   { $unwind: "$account" },
 ];
 
-// Strictly exclude homeAddress, homeMapUrl, mobile (not exposed in ordinary Admin views)
+// Strictly exclude homeAddress, homeMapUrl, mobile, location coordinates & postalCode
 const ADMIN_PROJECTION_STAGE = {
+  memberCode: 1,
   fullName: 1,
   gotra: 1,
   kshetra: 1,
+  location: buildPublicLocationProjection("$location"),
   abmmId: 1,
   profilePhoto: 1,
   cardTheme: 1,
@@ -254,6 +266,9 @@ export function createAdminService({
     search,
     gotra,
     kshetra,
+    city,
+    state,
+    area,
     businessCategory,
     approvalStatus,
     accountStatus,
@@ -264,10 +279,14 @@ export function createAdminService({
   } = {}) {
     const memberMatch = {};
     if (kshetra) memberMatch.kshetra = kshetra;
+    applyLocationQueryFilters(memberMatch, { city, state, area });
     if (businessCategory) memberMatch["business.category"] = businessCategory;
     if (approvalStatus) memberMatch.approvalStatus = approvalStatus;
     if (gotra && gotra.length > 0) memberMatch.gotra = new RegExp(`^${escapeRegex(gotra)}$`, "i");
-    if (search && search.length > 0) memberMatch.fullName = new RegExp(escapeRegex(search), "i");
+    if (search && search.length > 0) {
+      const rx = new RegExp(escapeRegex(search), "i");
+      memberMatch.$or = [{ fullName: rx }, { memberCode: rx }];
+    }
 
     const direction = sortOrder === "asc" ? 1 : -1;
     const sortStage = { [sortBy]: direction, _id: direction };
@@ -527,7 +546,8 @@ export function createAdminService({
     assertObjectId(memberId);
 
     const { update, changedFields } = buildAdminUpdateOperations(input);
-    if (changedFields.length === 0) {
+    const hasLocationPatch = input.location !== undefined;
+    if (changedFields.length === 0 && !hasLocationPatch) {
       throw new AppError(
         "Provide at least one permitted member field to update",
         HTTP_STATUS.BAD_REQUEST,
@@ -549,9 +569,43 @@ export function createAdminService({
           });
         }
 
+        const mergedUpdate = {
+          ...(update.$set ? { $set: { ...update.$set } } : {}),
+          ...(update.$unset ? { $unset: { ...update.$unset } } : {}),
+        };
+        const auditChangedFields = [...changedFields];
+
+        if (hasLocationPatch) {
+          const mergedLocation = mergeLocation(existing.location, input.location);
+          const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+          if (locationIssues.length > 0) {
+            throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+              code: "VALIDATION_ERROR",
+              details: locationIssues,
+            });
+          }
+          mergedUpdate.$set = mergedUpdate.$set || {};
+          if (!existing.location) {
+            mergedUpdate.$set.location = {
+              country: mergedLocation.country,
+              state: mergedLocation.state,
+              city: mergedLocation.city,
+              area: mergedLocation.area,
+            };
+            auditChangedFields.push("location");
+          } else {
+            for (const key of LOCATION_COARSE_FIELDS) {
+              if (input.location[key] !== undefined) {
+                mergedUpdate.$set[`location.${key}`] = mergedLocation[key];
+                auditChangedFields.push(`location.${key}`);
+              }
+            }
+          }
+        }
+
         const updated = await MemberModel.findOneAndUpdate(
           { _id: existing._id },
-          update,
+          mergedUpdate,
           { new: true, runValidators: true, session }
         );
 
@@ -564,7 +618,7 @@ export function createAdminService({
             targetType: AUDIT_TARGET_TYPES.MEMBER,
             targetId: existing._id,
             reason: "",
-            changedFields,
+            changedFields: auditChangedFields,
             metadata: {},
             requestId: reqMeta.requestId || null,
             ip: reqMeta.ip || null,
@@ -574,9 +628,11 @@ export function createAdminService({
 
         return {
           id: updated._id.toString(),
+          memberCode: updated.memberCode || null,
           fullName: updated.fullName,
           gotra: updated.gotra,
-          kshetra: updated.kshetra,
+          kshetra: updated.kshetra || null,
+          location: formatCoarseLocation(updated.location),
           abmmId: updated.abmmId || null,
           profilePhoto: updated.profilePhoto || "",
           cardTheme: updated.cardTheme,

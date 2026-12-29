@@ -55,7 +55,9 @@ function createIsolatedStores() {
           : null
       );
     },
-    async create(payload) {
+    async create(input) {
+      const isBatch = Array.isArray(input);
+      const payload = isBatch ? input[0] : input;
       const id = createObjectId();
       const now = new Date();
       const doc = {
@@ -65,7 +67,9 @@ function createIsolatedStores() {
         fullName: payload.fullName,
         gotra: payload.gotra,
         kshetra: payload.kshetra,
+        ...(payload.memberCode ? { memberCode: payload.memberCode } : {}),
         ...(payload.abmmId ? { abmmId: payload.abmmId } : {}),
+        ...(payload.location ? { location: payload.location } : {}),
         ...(payload.mobile ? { mobile: payload.mobile } : {}),
         homeAddress: payload.homeAddress ?? "",
         homeMapUrl: payload.homeMapUrl ?? "",
@@ -92,7 +96,7 @@ function createIsolatedStores() {
         updatedAt: now,
       };
       members.push(doc);
-      return doc;
+      return isBatch ? [doc] : doc;
     },
     findOneAndUpdate(query, updateOps) {
       const found = members.find((m) => m.userId === query.userId);
@@ -159,9 +163,23 @@ describe("Phase 3.3 – Member Privacy & Security Hardening", () => {
 
   beforeEach(() => {
     stores = createIsolatedStores();
+    const counters = new Map();
+    const CounterModel = {
+      async findOneAndUpdate(filter, update, opts = {}) {
+        let doc = counters.get(filter._id);
+        if (!doc && opts.upsert) {
+          doc = { _id: filter._id, seq: 0 };
+          counters.set(filter._id, doc);
+        }
+        if (doc && update.$inc?.seq) doc.seq += update.$inc.seq;
+        return doc ? { ...doc } : null;
+      },
+    };
     app = createApp(validateEnv(baseEnv), {
       UserModel: stores.UserModel,
       MemberModel: stores.MemberModel,
+      CounterModel,
+      runInTransaction: async (work) => work({}),
     });
   });
 
@@ -432,13 +450,30 @@ describe("Phase 3.3 – Member Privacy & Security Hardening", () => {
   });
 
   it("enforces rate limits on public directory listing and authenticated profile writes", async () => {
+    const counters = new Map();
+    const CounterModel = {
+      async findOneAndUpdate(filter, update, opts = {}) {
+        let doc = counters.get(filter._id);
+        if (!doc && opts.upsert) {
+          doc = { _id: filter._id, seq: 0 };
+          counters.set(filter._id, doc);
+        }
+        if (doc && update.$inc?.seq) doc.seq += update.$inc.seq;
+        return doc ? { ...doc } : null;
+      },
+    };
     const limitedApp = createApp(
       validateEnv({
         ...baseEnv,
         DIRECTORY_RATE_LIMIT_MAX: "2",
         PROFILE_WRITE_RATE_LIMIT_MAX: "2",
       }),
-      { UserModel: stores.UserModel, MemberModel: stores.MemberModel }
+      {
+        UserModel: stores.UserModel,
+        MemberModel: stores.MemberModel,
+        CounterModel,
+        runInTransaction: async (work) => work({}),
+      }
     );
 
     expect((await request(limitedApp).get("/api/v1/members")).status).toBe(200);

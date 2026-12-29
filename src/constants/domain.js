@@ -92,6 +92,7 @@ export const OTP_SESSION_STATUS_LIST = Object.freeze(Object.values(OTP_SESSION_S
 export const COLLECTIONS = Object.freeze({
   USERS: "users",
   MEMBERS: "members",
+  COUNTERS: "counters",
   BUSINESSES: "businesses",
   SHOPS: "shops",
   OTP_SESSIONS: "otp_sessions",

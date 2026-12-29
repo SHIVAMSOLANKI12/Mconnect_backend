@@ -14,6 +14,11 @@ import {
   validateMergedBusinessHours,
   validateMergedCommunityOffer,
 } from "../modules/business/business.constants.js";
+import {
+  createLocationMongooseSchema,
+  stripPrivateLocationFields,
+  validateMergedLocation,
+} from "../utils/location.js";
 
 const safeHttpUrlValidator = {
   validator(value) {
@@ -235,8 +240,21 @@ const businessSchema = new mongoose.Schema(
     },
     kshetra: {
       type: String,
-      required: true,
       enum: INDORE_KSHETRAS,
+      default: undefined,
+    },
+    // Independent business structured location (Phase 5B).
+    // Private fields (postalCode, latitude, longitude) are `select: false` and stripped everywhere public/admin.
+    location: {
+      type: createLocationMongooseSchema(),
+      default: undefined,
+      validate: {
+        validator(value) {
+          if (value === undefined || value === null) return true;
+          return validateMergedLocation(value).length === 0;
+        },
+        message: "Invalid structured location",
+      },
     },
     description: {
       type: String,
@@ -437,6 +455,7 @@ const businessSchema = new mongoose.Schema(
         if (!ret.communityOffer || ret.communityOffer.enabled !== true) {
           delete ret.communityOffer;
         }
+        stripPrivateLocationFields(ret);
         return ret;
       },
     },
@@ -448,6 +467,8 @@ businessSchema.index({ ownerUserId: 1, isActive: 1, createdAt: -1 });
 businessSchema.index({ ownerMemberId: 1, isActive: 1 });
 businessSchema.index({ approvalStatus: 1, isActive: 1, archivedAt: 1, createdAt: -1 });
 businessSchema.index({ approvalStatus: 1, isActive: 1, kshetra: 1, category: 1, createdAt: -1 });
+businessSchema.index({ approvalStatus: 1, isActive: 1, "location.city": 1, "location.state": 1, category: 1, createdAt: -1 });
+businessSchema.index({ approvalStatus: 1, isActive: 1, "location.city": 1, "location.area": 1 });
 businessSchema.index({ approvalStatus: 1, isActive: 1, category: 1, name: 1 });
 businessSchema.index({ approvalStatus: 1, isActive: 1, name: 1 });
 businessSchema.index({ approvalStatus: 1, isActive: 1, products: 1 });
@@ -458,7 +479,8 @@ businessSchema.index({ migratedFromMemberId: 1 }, { unique: true, sparse: true }
 /**
  * Projection string for authenticated owner-scoped queries.
  */
-export const OWNER_BUSINESS_PROJECTION = "+businessPhone +whatsappNumber";
+export const OWNER_BUSINESS_PROJECTION =
+  "+businessPhone +whatsappNumber +location.postalCode +location.latitude +location.longitude";
 
 export const Business =
   mongoose.models.Business || mongoose.model("Business", businessSchema);

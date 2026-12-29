@@ -15,6 +15,10 @@ import {
   ADMIN_MEMBER_SORT_ORDERS,
   BUSINESS_AUDIT_ACTION_LIST,
 } from "./admin.constants.js";
+import {
+  coarseLocationPatchSchema,
+  locationFilterQueryField,
+} from "../../utils/location.js";
 
 function sanitizeText(value) {
   return value.replace(/[\u0000-\u001F\u007F]/g, "").trim();
@@ -115,6 +119,9 @@ export const adminListBusinessesQuerySchema = z
       .optional(),
     category: z.enum(BUSINESS_CATEGORIES).optional(),
     kshetra: z.enum(INDORE_KSHETRAS).optional(),
+    city: locationFilterQueryField("City", 100),
+    state: locationFilterQueryField("State", 80),
+    area: locationFilterQueryField("Area", 120),
     approvalStatus: z.enum(BUSINESS_APPROVAL_STATUS_LIST).optional(),
     isActive: optionalBooleanQuery("isActive"),
     page: positiveIntQuery(1, 1, 10000, "page"),
@@ -186,6 +193,7 @@ export const adminUpdateBusinessSchema = z
     designation: cleanOptionalString("Designation", 120).optional(),
     category: z.enum(BUSINESS_CATEGORIES).optional(),
     kshetra: z.enum(INDORE_KSHETRAS).optional(),
+    location: coarseLocationPatchSchema.optional(),
     description: cleanOptionalString("Description", 600).optional(),
     address: cleanOptionalString("Business address", 300).optional(),
     mapUrl: optionalSafeHttpUrl("Business map URL").optional(),

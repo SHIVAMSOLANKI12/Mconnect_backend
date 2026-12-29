@@ -57,6 +57,18 @@ function noStore(_req, res, next) {
  *           type: string
  *           enum: [Annapurna, Balaji, Bijasan, Dakshin, Hiway, Madhya, Meghdoot, Poorvi, Sanyogeetaganj]
  *       - in: query
+ *         name: city
+ *         schema: { type: string, maxLength: 100 }
+ *         description: Case-insensitive exact match on coarse business location city.
+ *       - in: query
+ *         name: state
+ *         schema: { type: string, maxLength: 80 }
+ *         description: Case-insensitive exact match on coarse business location state.
+ *       - in: query
+ *         name: area
+ *         schema: { type: string, maxLength: 120 }
+ *         description: Case-insensitive exact match on coarse business location area.
+ *       - in: query
  *         name: product
  *         schema: { type: string, maxLength: 80 }
  *         description: Case-insensitive regex-escaped search against product names.

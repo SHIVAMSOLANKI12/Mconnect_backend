@@ -21,6 +21,12 @@ const FORBIDDEN_METADATA_KEYS = new Set([
   "qrtoken",
   "homeaddress",
   "homemapurl",
+  "latitude",
+  "longitude",
+  "postalcode",
+  "lat",
+  "lng",
+  "coordinates",
 ]);
 
 const MAX_METADATA_DEPTH = 10;
@@ -49,7 +55,7 @@ function sanitizeMetadataValue(value, seen, depth) {
   }
 }
 
-function sanitizeMetadata(input) {
+export function sanitizeMetadata(input) {
   if (!input || typeof input !== "object" || Array.isArray(input) || input instanceof Date) {
     return {};
   }

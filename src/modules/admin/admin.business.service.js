@@ -8,6 +8,15 @@ import { Business, OWNER_BUSINESS_PROJECTION } from "../../models/Business.js";
 import { Member } from "../../models/Member.js";
 import { AppError } from "../../utils/AppError.js";
 import {
+  applyLocationQueryFilters,
+  buildPublicLocationProjection,
+  formatCoarseLocation,
+  hasCoarseLocationChanged,
+  LOCATION_COARSE_FIELDS,
+  mergeLocation,
+  validateMergedLocation,
+} from "../../utils/location.js";
+import {
   BUSINESS_DAYS,
   BUSINESS_HOURS_TIMEZONE,
   BUSINESS_MAJOR_FIELD_SET,
@@ -174,6 +183,40 @@ function buildSemanticAdminUpdate(input, currentDoc) {
     }
   }
 
+  if (input.location !== undefined) {
+    const mergedLocation = mergeLocation(currentDoc?.location, input.location);
+    const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+    if (locationIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: locationIssues,
+      });
+    }
+    if (hasCoarseLocationChanged(currentDoc?.location, mergedLocation)) {
+      hasActualMajorChange = true;
+      if (!currentDoc?.location) {
+        $set.location = {
+          country: mergedLocation.country,
+          state: mergedLocation.state,
+          city: mergedLocation.city,
+          area: mergedLocation.area,
+        };
+        changedFields.push("location");
+      } else {
+        for (const key of LOCATION_COARSE_FIELDS) {
+          if (input.location[key] !== undefined) {
+            const prevVal = String(currentDoc.location?.[key] || "").trim().toLowerCase();
+            const nextVal = String(mergedLocation[key] || "").trim().toLowerCase();
+            if (prevVal !== nextVal) {
+              $set[`location.${key}`] = mergedLocation[key];
+              changedFields.push(`location.${key}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
   return { $set, changedFields, hasActualMajorChange };
 }
 
@@ -231,6 +274,7 @@ const ADMIN_BUSINESS_LOOKUP_STAGES = [
             fullName: 1,
             gotra: 1,
             kshetra: 1,
+            location: buildPublicLocationProjection("$location"),
             approvalStatus: 1,
             profilePhoto: 1,
           },
@@ -252,6 +296,7 @@ const ADMIN_BUSINESS_LIST_PROJECTION = {
   designation: 1,
   category: 1,
   kshetra: 1,
+  location: buildPublicLocationProjection("$location"),
   logoUrl: 1,
   isPrimary: 1,
   isActive: 1,
@@ -289,7 +334,8 @@ function formatAdminBusinessSummary(doc) {
     name: doc.name,
     designation: doc.designation || "",
     category: doc.category,
-    kshetra: doc.kshetra,
+    kshetra: doc.kshetra || null,
+    location: formatCoarseLocation(doc.location),
     logoUrl: doc.logoUrl || "",
     isPrimary: Boolean(doc.isPrimary),
     isActive: doc.isActive ?? true,
@@ -305,6 +351,7 @@ function formatAdminBusinessSummary(doc) {
       fullName: mem.fullName || null,
       gotra: mem.gotra || null,
       kshetra: mem.kshetra || null,
+      location: formatCoarseLocation(mem.location),
       approvalStatus: mem.approvalStatus || null,
     },
     account: {
@@ -345,7 +392,8 @@ function formatAdminBusinessMutationResult(doc) {
     name: doc.name,
     designation: doc.designation || "",
     category: doc.category,
-    kshetra: doc.kshetra,
+    kshetra: doc.kshetra || null,
+    location: formatCoarseLocation(doc.location),
     description: doc.description || "",
     address: doc.address || "",
     mapUrl: doc.mapUrl || "",
@@ -391,6 +439,9 @@ export function createAdminBusinessService({
     search,
     category,
     kshetra,
+    city,
+    state,
+    area,
     approvalStatus,
     isActive,
     page = 1,
@@ -401,6 +452,7 @@ export function createAdminBusinessService({
     const match = {};
     if (category) match.category = category;
     if (kshetra) match.kshetra = kshetra;
+    applyLocationQueryFilters(match, { city, state, area });
     if (approvalStatus) match.approvalStatus = approvalStatus;
     if (typeof isActive === "boolean") match.isActive = isActive;
 

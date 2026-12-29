@@ -54,7 +54,12 @@ export function createApp(envOverride, deps = {}) {
       otpGenerator: deps.otpGenerator,
     });
   const memberService =
-    deps.memberService || createMemberService({ MemberModel: deps.MemberModel });
+    deps.memberService ||
+    createMemberService({
+      MemberModel: deps.MemberModel,
+      CounterModel: deps.CounterModel,
+      runInTransaction: deps.runInTransaction,
+    });
   const businessService =
     deps.businessService ||
     createBusinessService({

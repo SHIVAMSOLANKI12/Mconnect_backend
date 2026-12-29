@@ -11,6 +11,16 @@ import { Member } from "../../models/Member.js";
 import { User } from "../../models/User.js";
 import { AppError } from "../../utils/AppError.js";
 import {
+  applyLocationQueryFilters,
+  buildPublicLocationProjection,
+  formatCoarseLocation,
+  formatOwnerLocation,
+  hasCoarseLocationChanged,
+  LOCATION_ALL_FIELDS,
+  mergeLocation,
+  validateMergedLocation,
+} from "../../utils/location.js";
+import {
   buildQrPayload,
   generateQrToken,
   isQrDuplicateKeyError,
@@ -102,6 +112,7 @@ export const PUBLIC_ELIGIBILITY_LOOKUP_STAGES = [
             fullName: 1,
             gotra: 1,
             kshetra: 1,
+            location: buildPublicLocationProjection("$location"),
             profilePhoto: 1,
             visibility: 1,
             approvalStatus: 1,
@@ -125,6 +136,7 @@ const PUBLIC_BUSINESS_PROJECTION_STAGE = {
   designation: 1,
   category: 1,
   kshetra: 1,
+  location: buildPublicLocationProjection("$location"),
   description: 1,
   address: {
     $cond: [{ $eq: ["$visibility.showAddress", true] }, "$address", "$$REMOVE"],
@@ -174,6 +186,7 @@ const PUBLIC_BUSINESS_PROJECTION_STAGE = {
     fullName: "$ownerMember.fullName",
     gotra: "$ownerMember.gotra",
     kshetra: "$ownerMember.kshetra",
+    location: buildPublicLocationProjection("$ownerMember.location"),
     profilePhoto: {
       $cond: [
         { $ne: ["$ownerMember.visibility.showProfilePhoto", false] },
@@ -201,7 +214,8 @@ export function formatPublicBusiness(doc) {
     ? {
         fullName: doc.ownerMember.fullName,
         gotra: doc.ownerMember.gotra,
-        kshetra: doc.ownerMember.kshetra,
+        kshetra: doc.ownerMember.kshetra || null,
+        location: formatCoarseLocation(doc.ownerMember.location),
         ...(showOwnerPhoto && doc.ownerMember.profilePhoto
           ? { profilePhoto: doc.ownerMember.profilePhoto }
           : {}),
@@ -213,7 +227,8 @@ export function formatPublicBusiness(doc) {
     name: doc.name,
     designation: doc.designation || "",
     category: doc.category,
-    kshetra: doc.kshetra,
+    kshetra: doc.kshetra || null,
+    location: formatCoarseLocation(doc.location),
     description: doc.description || "",
     ...(showAddress ? { address: doc.address || "", mapUrl: doc.mapUrl || "" } : {}),
     website: doc.website || "",
@@ -256,7 +271,8 @@ export function formatOwnerBusiness(doc) {
     name: doc.name,
     designation: doc.designation || "",
     category: doc.category,
-    kshetra: doc.kshetra,
+    kshetra: doc.kshetra || null,
+    location: formatOwnerLocation(doc.location),
     description: doc.description || "",
     address: doc.address || "",
     mapUrl: doc.mapUrl || "",
@@ -294,7 +310,6 @@ function buildCreatePayload({ ownerUserId, ownerMemberId, input }) {
     ownerMemberId,
     name: input.name,
     category: input.category,
-    kshetra: input.kshetra,
     isPrimary: false,
     isActive: true,
     archivedAt: null,
@@ -305,6 +320,18 @@ function buildCreatePayload({ ownerUserId, ownerMemberId, input }) {
     resubmittedAt: null,
   };
 
+  if (input.kshetra !== undefined) payload.kshetra = input.kshetra;
+  if (input.location !== undefined) {
+    const mergedLocation = mergeLocation(null, input.location);
+    const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+    if (locationIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: locationIssues,
+      });
+    }
+    payload.location = mergedLocation;
+  }
   if (input.designation !== undefined) payload.designation = input.designation;
   if (input.description !== undefined) payload.description = input.description;
   if (input.address !== undefined) payload.address = input.address;
@@ -645,7 +672,8 @@ export function createBusinessService({
     const { update, suppliedMajorFields } = buildUpdateOperations(input);
     const hasHoursPatch = input.businessHours !== undefined;
     const hasOfferPatch = input.communityOffer !== undefined;
-    if (Object.keys(update).length === 0 && !hasHoursPatch && !hasOfferPatch) {
+    const hasLocationPatch = input.location !== undefined;
+    if (Object.keys(update).length === 0 && !hasHoursPatch && !hasOfferPatch && !hasLocationPatch) {
       throw new AppError(
         "Provide at least one business field to update",
         HTTP_STATUS.BAD_REQUEST,
@@ -699,7 +727,7 @@ export function createBusinessService({
     };
 
     // Minor-only updates without merged structured patches stay single-query atomic
-    if (suppliedMajorFields.length === 0 && !hasHoursPatch && !hasOfferPatch) {
+    if (suppliedMajorFields.length === 0 && !hasHoursPatch && !hasOfferPatch && !hasLocationPatch) {
       const updated = await applySelect(
         BusinessModel.findOneAndUpdate(
           { _id: businessId, ownerUserId: userId, isActive: true },
@@ -722,7 +750,7 @@ export function createBusinessService({
     }
 
     // Load current owner-scoped active business for semantic major comparison
-    // and merged validation of partial businessHours / communityOffer updates.
+    // and merged validation of partial businessHours / communityOffer / location updates.
     const current = await applySelect(
       BusinessModel.findOne({ _id: businessId, ownerUserId: userId, isActive: true }),
       OWNER_BUSINESS_PROJECTION
@@ -743,9 +771,35 @@ export function createBusinessService({
       mergeAndValidateMinorStructured(current, mergedUpdate.$set);
     }
 
+    let coarseLocationChanged = false;
+    if (hasLocationPatch) {
+      const mergedLocation = mergeLocation(current.location, input.location);
+      const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+      if (locationIssues.length > 0) {
+        throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+          code: "VALIDATION_ERROR",
+          details: locationIssues,
+        });
+      }
+      coarseLocationChanged = hasCoarseLocationChanged(current.location, mergedLocation);
+      mergedUpdate.$set = mergedUpdate.$set || {};
+      if (!current.location) {
+        mergedUpdate.$set.location = mergedLocation;
+      } else {
+        for (const key of LOCATION_ALL_FIELDS) {
+          if (input.location[key] !== undefined) {
+            mergedUpdate.$set[`location.${key}`] = mergedLocation[key];
+          }
+        }
+      }
+    }
+
     const changedMajorFields = suppliedMajorFields.filter((field) =>
       isMajorFieldValueChanged(field, input[field], current)
     );
+    if (coarseLocationChanged) {
+      changedMajorFields.push("location");
+    }
 
     if (changedMajorFields.length === 0) {
       // Strip unchanged major fields so we never overwrite a concurrent major edit
@@ -1012,6 +1066,9 @@ export function createBusinessService({
     search,
     category,
     kshetra,
+    city,
+    state,
+    area,
     product,
     page = 1,
     limit = 20,
@@ -1032,6 +1089,8 @@ export function createBusinessService({
     if (kshetra) {
       match.kshetra = kshetra;
     }
+
+    applyLocationQueryFilters(match, { city, state, area });
 
     if (product && product.length > 0) {
       match.products = new RegExp(escapeRegex(product), "i");

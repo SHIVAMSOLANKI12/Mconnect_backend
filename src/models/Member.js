@@ -7,6 +7,12 @@ import {
   MEMBER_APPROVAL_STATUSES,
   MEMBER_APPROVAL_STATUS_LIST,
 } from "../constants/domain.js";
+import {
+  createLocationMongooseSchema,
+  stripPrivateLocationFields,
+  validateMergedLocation,
+} from "../utils/location.js";
+import { MEMBER_CODE_REGEX } from "../utils/memberCode.js";
 
 const httpUrlValidator = {
   validator(value) {
@@ -132,9 +138,33 @@ const memberSchema = new mongoose.Schema(
     },
     kshetra: {
       type: String,
-      required: true,
       enum: INDORE_KSHETRAS,
+      default: undefined,
     },
+    // Structured location (Phase 5B). Private fields (postalCode, latitude, longitude)
+    // are `select: false` and stripped by toJSON() and all public/admin allowlist projections.
+    location: {
+      type: createLocationMongooseSchema(),
+      default: undefined,
+      validate: {
+        validator(value) {
+          if (value === undefined || value === null) return true;
+          return validateMergedLocation(value).length === 0;
+        },
+        message: "Invalid structured location",
+      },
+    },
+    // Auto-generated immutable MConnect Member ID (`MC-YYYY-XXXXXX`, IST year).
+    // Never repurposed from legacy official `abmmId`.
+    memberCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      immutable: true,
+      default: undefined,
+      match: [MEMBER_CODE_REGEX, "Member code must follow MC-YYYY-XXXXXX format"],
+    },
+    // Legacy optional official ABMM ID preserved read-only for existing records.
     abmmId: {
       type: String,
       trim: true,
@@ -237,15 +267,19 @@ const memberSchema = new mongoose.Schema(
         delete ret.homeMapUrl;
         delete ret.approvalReviewedBy;
         delete ret.activeBusinessCount;
+        stripPrivateLocationFields(ret);
         return ret;
       },
     },
   }
 );
 
+memberSchema.index({ memberCode: 1 }, { unique: true, sparse: true });
 memberSchema.index({ abmmId: 1 }, { unique: true, sparse: true });
 memberSchema.index({ kshetra: 1, "business.category": 1 });
 memberSchema.index({ approvalStatus: 1, kshetra: 1, "business.category": 1 });
+memberSchema.index({ approvalStatus: 1, "location.city": 1, "location.state": 1 });
+memberSchema.index({ "location.city": 1, "location.area": 1 });
 memberSchema.index({ gotra: 1, kshetra: 1 });
 memberSchema.index({ fullName: 1 });
 memberSchema.index({ createdAt: -1 });
@@ -253,11 +287,13 @@ memberSchema.index({ createdAt: -1 });
 /**
  * Projection string for owner-scoped queries (includes private fields for the authenticated owner).
  */
-export const OWNER_MEMBER_PROJECTION = "+mobile +homeAddress +homeMapUrl";
+export const OWNER_MEMBER_PROJECTION =
+  "+mobile +homeAddress +homeMapUrl +location.postalCode +location.latitude +location.longitude";
 
 /**
- * Safe default projection string for future public directory queries (excludes private fields).
+ * Safe default projection string for public directory queries (excludes private fields).
  */
-export const PUBLIC_MEMBER_PROJECTION = "-userId -mobile -homeAddress -homeMapUrl";
+export const PUBLIC_MEMBER_PROJECTION =
+  "-userId -mobile -homeAddress -homeMapUrl -location.postalCode -location.latitude -location.longitude -location.source";
 
 export const Member = mongoose.models.Member || mongoose.model("Member", memberSchema);

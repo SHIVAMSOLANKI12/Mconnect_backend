@@ -158,7 +158,9 @@ function createInMemoryMemberStores() {
           : null
       );
     },
-    async create(payload) {
+    async create(input) {
+      const isBatch = Array.isArray(input);
+      const payload = isBatch ? input[0] : input;
       if (members.some((m) => m.userId === payload.userId)) {
         const err = new Error("Duplicate userId");
         err.code = 11000;
@@ -181,7 +183,9 @@ function createInMemoryMemberStores() {
         fullName: payload.fullName,
         gotra: payload.gotra,
         kshetra: payload.kshetra,
+        ...(payload.memberCode ? { memberCode: payload.memberCode } : {}),
         ...(payload.abmmId ? { abmmId: payload.abmmId } : {}),
+        ...(payload.location ? { location: payload.location } : {}),
         ...(payload.mobile ? { mobile: payload.mobile } : {}),
         homeAddress: payload.homeAddress ?? "",
         homeMapUrl: payload.homeMapUrl ?? "",
@@ -213,7 +217,7 @@ function createInMemoryMemberStores() {
         updatedAt: now,
       };
       members.push(doc);
-      return doc;
+      return isBatch ? [doc] : doc;
     },
     findOneAndUpdate(query, updateOps) {
       const found = members.find((m) => matchStage(m, query));
@@ -423,9 +427,23 @@ describe("Member Profile APIs (Phase 3.1) & Community Directory APIs (Phase 3.2)
 
   beforeEach(() => {
     stores = createInMemoryMemberStores();
+    const counters = new Map();
+    const CounterModel = {
+      async findOneAndUpdate(filter, update, opts = {}) {
+        let doc = counters.get(filter._id);
+        if (!doc && opts.upsert) {
+          doc = { _id: filter._id, seq: 0 };
+          counters.set(filter._id, doc);
+        }
+        if (doc && update.$inc?.seq) doc.seq += update.$inc.seq;
+        return doc ? { ...doc } : null;
+      },
+    };
     app = createApp(env, {
       UserModel: stores.UserModel,
       MemberModel: stores.MemberModel,
+      CounterModel,
+      runInTransaction: async (work) => work({}),
     });
   });
 
@@ -490,7 +508,6 @@ describe("Member Profile APIs (Phase 3.1) & Community Directory APIs (Phase 3.2)
         fullName: "Rajat Laddha",
         gotra: "Laddha",
         kshetra: "Annapurna",
-        abmmId: "abmm-100",
         mobile: "9826099881",
         homeAddress: "42 Usha Nagar, Indore",
         business: {
@@ -501,6 +518,7 @@ describe("Member Profile APIs (Phase 3.1) & Community Directory APIs (Phase 3.2)
         },
       });
     expect(createRes.status).toBe(201);
+    expect(createRes.body.data.profile.memberCode).toMatch(/^MC-\d{4}-\d{6}$/);
     expect(createRes.body.data.profile.homeAddress).toBe("42 Usha Nagar, Indore");
 
     const dupRes = await request(app)

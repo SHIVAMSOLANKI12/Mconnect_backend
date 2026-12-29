@@ -6,6 +6,7 @@ import {
   MEMBER_APPROVAL_STATUSES,
   USER_STATUSES,
 } from "../constants/domain.js";
+import { Counter } from "../models/Counter.js";
 import { Member, OWNER_MEMBER_PROJECTION, PUBLIC_MEMBER_PROJECTION } from "../models/Member.js";
 import {
   DEFAULT_MAX_ACTIVE_BUSINESSES,
@@ -13,15 +14,65 @@ import {
   formatPublicCommunityOffer,
 } from "../modules/business/business.constants.js";
 import { AppError } from "../utils/AppError.js";
+import {
+  applyLocationQueryFilters,
+  buildPublicLocationProjection,
+  formatCoarseLocation,
+  formatOwnerLocation,
+  LOCATION_ALL_FIELDS,
+  mergeLocation,
+  validateMergedLocation,
+} from "../utils/location.js";
+import {
+  formatMemberCode,
+  getIstYear,
+  getMemberCodeCounterId,
+  isMemberCodeDuplicateKeyError,
+  isTransientTransactionError,
+  isUserIdDuplicateKeyError,
+} from "../utils/memberCode.js";
+
+const MAX_MEMBER_CREATE_TX_RETRIES = 3;
 
 function escapeRegex(input) {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function applySession(query, session) {
+  if (session && typeof query?.session === "function") {
+    return query.session(session);
+  }
+  return query;
+}
+
+function applySelect(query, projection) {
+  if (typeof query?.select === "function") {
+    return query.select(projection);
+  }
+  return query;
+}
+
+function defaultRunInTransaction(work) {
+  return (async () => {
+    const session = await mongoose.startSession();
+    try {
+      let result;
+      await session.withTransaction(async () => {
+        result = await work(session);
+      });
+      return result;
+    } finally {
+      await session.endSession();
+    }
+  })();
 }
 
 const PUBLIC_PROJECTION_STAGE = {
   fullName: 1,
   gotra: 1,
   kshetra: 1,
+  location: buildPublicLocationProjection("$location"),
+  memberCode: 1,
   abmmId: 1,
   profilePhoto: 1,
   cardTheme: 1,
@@ -69,6 +120,7 @@ export const PUBLIC_LINKED_BUSINESSES_LOOKUP_STAGE = {
           designation: 1,
           category: 1,
           kshetra: 1,
+          location: buildPublicLocationProjection("$location"),
           logoUrl: 1,
           website: 1,
           mapUrl: {
@@ -113,7 +165,8 @@ export function formatPublicLinkedBusiness(biz) {
     name: biz.name,
     designation: biz.designation || "",
     category: biz.category,
-    kshetra: biz.kshetra,
+    kshetra: biz.kshetra || null,
+    location: formatCoarseLocation(biz.location),
     logoUrl: biz.logoUrl || "",
     website: biz.website || "",
     ...(showAddress ? { mapUrl: biz.mapUrl || "" } : {}),
@@ -158,9 +211,11 @@ const ACTIVE_VERIFIED_ACCOUNT_STAGES = [
 export function formatOwnMemberProfile(member) {
   return {
     id: member._id.toString(),
+    memberCode: member.memberCode || null,
     fullName: member.fullName,
     gotra: member.gotra,
-    kshetra: member.kshetra,
+    kshetra: member.kshetra || null,
+    location: formatOwnerLocation(member.location),
     abmmId: member.abmmId || null,
     mobile: member.mobile || null,
     homeAddress: member.homeAddress || "",
@@ -211,9 +266,11 @@ export function formatPublicMemberProfile(member, { isMobileVerified = false } =
 
   return {
     id: member._id.toString(),
+    memberCode: member.memberCode || null,
     fullName: member.fullName,
     gotra: member.gotra,
-    kshetra: member.kshetra,
+    kshetra: member.kshetra || null,
+    location: formatCoarseLocation(member.location),
     abmmId: member.abmmId || null,
     cardTheme: member.cardTheme,
     ...(showProfilePhoto && member.profilePhoto ? { profilePhoto: member.profilePhoto } : {}),
@@ -236,19 +293,26 @@ export function formatPublicMemberProfile(member, { isMobileVerified = false } =
 }
 
 function mapDuplicateKeyError(err) {
+  if (isMemberCodeDuplicateKeyError(err)) {
+    return new AppError(
+      "Member ID sequence is out of sync. Please contact support to reconcile counters.",
+      HTTP_STATUS.CONFLICT,
+      { code: "MEMBER_CODE_COUNTER_CONFLICT" }
+    );
+  }
+  if (isUserIdDuplicateKeyError(err)) {
+    return new AppError(
+      "Member profile already exists for this account",
+      HTTP_STATUS.CONFLICT,
+      { code: "MEMBER_PROFILE_EXISTS" }
+    );
+  }
   const fields = Object.keys(err?.keyPattern || err?.keyValue || {});
   if (fields.includes("abmmId")) {
     return new AppError(
       "A member profile with this ABMM ID already exists",
       HTTP_STATUS.CONFLICT,
       { code: "ABMM_ID_ALREADY_EXISTS" }
-    );
-  }
-  if (fields.includes("userId")) {
-    return new AppError(
-      "Member profile already exists for this account",
-      HTTP_STATUS.CONFLICT,
-      { code: "MEMBER_PROFILE_EXISTS" }
     );
   }
   return new AppError(
@@ -260,16 +324,29 @@ function mapDuplicateKeyError(err) {
 
 /**
  * Builds an explicit allow-listed creation payload (defense in depth alongside Zod `.strict()`).
+ * - Always assigns backend-generated immutable `memberCode`.
+ * - Never accepts client-supplied `memberCode` or manual `abmmId`.
  */
-function buildCreatePayload(userId, input) {
+function buildCreatePayload(userId, input, memberCode) {
   const payload = {
     userId,
+    memberCode,
     fullName: input.fullName,
     gotra: input.gotra,
-    kshetra: input.kshetra,
   };
 
-  if (input.abmmId) payload.abmmId = input.abmmId;
+  if (input.kshetra !== undefined) payload.kshetra = input.kshetra;
+  if (input.location !== undefined) {
+    const mergedLocation = mergeLocation(null, input.location);
+    const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+    if (locationIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: locationIssues,
+      });
+    }
+    payload.location = mergedLocation;
+  }
   if (input.mobile) payload.mobile = input.mobile;
   if (input.homeAddress !== undefined) payload.homeAddress = input.homeAddress;
   if (input.homeMapUrl !== undefined) payload.homeMapUrl = input.homeMapUrl;
@@ -311,13 +388,12 @@ function buildUpdateOperations(input) {
     }
   }
 
-  // Sparse unique/optional identifiers: unset when cleared to null/empty
-  for (const key of ["abmmId", "mobile"]) {
-    if (input[key] === null) {
-      $unset[key] = "";
-    } else if (input[key] !== undefined) {
-      $set[key] = input[key];
-    }
+  // Sparse unique/optional personal mobile: unset when cleared to null
+  // Note: `memberCode` (immutable) and legacy `abmmId` are NEVER editable by the owner.
+  if (input.mobile === null) {
+    $unset.mobile = "";
+  } else if (input.mobile !== undefined) {
+    $set.mobile = input.mobile;
   }
 
   if (input.business) {
@@ -346,13 +422,14 @@ function buildUpdateOperations(input) {
  * Creates authenticated Member Profile service (Phase 3.1).
  * Directory listing, search, and public card endpoints belong to Phase 3.2+.
  */
-export function createMemberService({ MemberModel = Member } = {}) {
+export function createMemberService({
+  MemberModel = Member,
+  CounterModel = Counter,
+  runInTransaction = defaultRunInTransaction,
+  nowFn = () => new Date(),
+} = {}) {
   async function getOwnProfile(userId) {
-    const query = MemberModel.findOne({ userId });
-    const member =
-      typeof query?.select === "function"
-        ? await query.select(OWNER_MEMBER_PROJECTION)
-        : await query;
+    const member = await applySelect(MemberModel.findOne({ userId }), OWNER_MEMBER_PROJECTION);
 
     if (!member) {
       throw new AppError(
@@ -366,32 +443,60 @@ export function createMemberService({ MemberModel = Member } = {}) {
   }
 
   async function createOwnProfile(userId, input) {
-    const existing = await MemberModel.findOne({ userId });
-    if (existing) {
-      throw new AppError(
-        "Member profile already exists for this account",
-        HTTP_STATUS.CONFLICT,
-        { code: "MEMBER_PROFILE_EXISTS" }
-      );
-    }
+    for (let attempt = 1; attempt <= MAX_MEMBER_CREATE_TX_RETRIES; attempt += 1) {
+      try {
+        return await runInTransaction(async (session) => {
+          const existing = await applySession(MemberModel.findOne({ userId }), session);
+          if (existing) {
+            throw new AppError(
+              "Member profile already exists for this account",
+              HTTP_STATUS.CONFLICT,
+              { code: "MEMBER_PROFILE_EXISTS" }
+            );
+          }
 
-    const payload = buildCreatePayload(userId, input);
+          const istYear = getIstYear(nowFn());
+          const counterId = getMemberCodeCounterId(istYear);
+          const counterDoc = await CounterModel.findOneAndUpdate(
+            { _id: counterId },
+            { $inc: { seq: 1 } },
+            { new: true, upsert: true, session }
+          );
 
-    try {
-      const created = await MemberModel.create(payload);
-      return formatOwnMemberProfile(created);
-    } catch (err) {
-      if (err?.code === 11000) {
-        throw mapDuplicateKeyError(err);
+          const memberCode = formatMemberCode(istYear, counterDoc?.seq);
+          const payload = buildCreatePayload(userId, input, memberCode);
+          const [created] = await MemberModel.create([payload], { session });
+
+          return formatOwnMemberProfile(created);
+        });
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        // NEVER retry duplicate `memberCode` blindly against a stale counter.
+        if (isMemberCodeDuplicateKeyError(err) || isUserIdDuplicateKeyError(err)) {
+          throw mapDuplicateKeyError(err);
+        }
+        if (err?.code === 11000) {
+          throw mapDuplicateKeyError(err);
+        }
+        if (isTransientTransactionError(err) && attempt < MAX_MEMBER_CREATE_TX_RETRIES) {
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
+
+    throw new AppError(
+      "Unable to complete member registration right now due to concurrent activity. Please retry.",
+      HTTP_STATUS.CONFLICT,
+      { code: "CONCURRENT_MODIFICATION" }
+    );
   }
 
   async function updateOwnProfile(userId, input) {
     const updateOps = buildUpdateOperations(input);
+    const hasLocationPatch = input.location !== undefined;
 
-    if (Object.keys(updateOps).length === 0) {
+    if (Object.keys(updateOps).length === 0 && !hasLocationPatch) {
       throw new AppError(
         "Provide at least one profile field to update",
         HTTP_STATUS.BAD_REQUEST,
@@ -400,14 +505,47 @@ export function createMemberService({ MemberModel = Member } = {}) {
     }
 
     try {
-      const query = MemberModel.findOneAndUpdate({ userId }, updateOps, {
-        new: true,
-        runValidators: true,
-      });
-      const updated =
-        typeof query?.select === "function"
-          ? await query.select(OWNER_MEMBER_PROJECTION)
-          : await query;
+      if (hasLocationPatch) {
+        const current = await applySelect(
+          MemberModel.findOne({ userId }),
+          OWNER_MEMBER_PROJECTION
+        );
+        if (!current) {
+          throw new AppError(
+            "Member profile has not been created yet",
+            HTTP_STATUS.NOT_FOUND,
+            { code: "MEMBER_PROFILE_NOT_FOUND" }
+          );
+        }
+
+        const mergedLocation = mergeLocation(current.location, input.location);
+        const locationIssues = validateMergedLocation(mergedLocation, { requireCoarse: true });
+        if (locationIssues.length > 0) {
+          throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+            code: "VALIDATION_ERROR",
+            details: locationIssues,
+          });
+        }
+
+        updateOps.$set = updateOps.$set || {};
+        if (!current.location) {
+          updateOps.$set.location = mergedLocation;
+        } else {
+          for (const key of LOCATION_ALL_FIELDS) {
+            if (input.location[key] !== undefined) {
+              updateOps.$set[`location.${key}`] = mergedLocation[key];
+            }
+          }
+        }
+      }
+
+      const updated = await applySelect(
+        MemberModel.findOneAndUpdate({ userId }, updateOps, {
+          new: true,
+          runValidators: true,
+        }),
+        OWNER_MEMBER_PROJECTION
+      );
 
       if (!updated) {
         throw new AppError(
@@ -431,6 +569,9 @@ export function createMemberService({ MemberModel = Member } = {}) {
     search,
     gotra,
     kshetra,
+    city,
+    state,
+    area,
     businessCategory,
     page = 1,
     limit = 20,
@@ -446,6 +587,8 @@ export function createMemberService({ MemberModel = Member } = {}) {
       match.kshetra = kshetra;
     }
 
+    applyLocationQueryFilters(match, { city, state, area });
+
     if (businessCategory) {
       // Hidden business information must never be inferable via category filtering
       match["visibility.showBusinessInfo"] = { $ne: false };
@@ -456,7 +599,8 @@ export function createMemberService({ MemberModel = Member } = {}) {
     }
 
     if (search && search.length > 0) {
-      match.fullName = new RegExp(escapeRegex(search), "i");
+      const rx = new RegExp(escapeRegex(search), "i");
+      match.$or = [{ fullName: rx }, { memberCode: rx }];
     }
 
     const direction = sortOrder === "asc" ? 1 : -1;

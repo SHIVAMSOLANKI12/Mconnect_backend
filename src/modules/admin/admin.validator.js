@@ -12,6 +12,10 @@ import {
   AUDIT_ACTION_LIST,
   AUDIT_TARGET_TYPE_LIST,
 } from "./admin.constants.js";
+import {
+  coarseLocationPatchSchema,
+  locationFilterQueryField,
+} from "../../utils/location.js";
 
 function sanitizeText(value) {
   return value.replace(/[\u0000-\u001F\u007F]/g, "").trim();
@@ -128,6 +132,9 @@ export const adminListMembersQuerySchema = z
       })
       .optional(),
     kshetra: z.enum(INDORE_KSHETRAS).optional(),
+    city: locationFilterQueryField("City", 100),
+    state: locationFilterQueryField("State", 80),
+    area: locationFilterQueryField("Area", 120),
     businessCategory: z.enum(BUSINESS_CATEGORIES).optional(),
     approvalStatus: z.enum(MEMBER_APPROVAL_STATUS_LIST).optional(),
     accountStatus: z.enum(USER_STATUS_LIST).optional(),
@@ -216,6 +223,7 @@ export const adminUpdateMemberSchema = z
     fullName: cleanRequiredString("Full name", 2, 120).optional(),
     gotra: cleanRequiredString("Gotra", 2, 80).optional(),
     kshetra: z.enum(INDORE_KSHETRAS).optional(),
+    location: coarseLocationPatchSchema.optional(),
     abmmId: optionalAbmmId.optional(),
     profilePhoto: optionalHttpUrl("Profile photo URL").optional(),
     cardTheme: z.enum(CARD_THEMES).optional(),

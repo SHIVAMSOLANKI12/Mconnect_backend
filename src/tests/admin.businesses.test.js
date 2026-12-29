@@ -942,6 +942,7 @@ describe("Phase 4.4 – Admin Business Moderation & Audit Integration", () => {
       "isActive",
       "isPrimary",
       "kshetra",
+      "location",
       "logoUrl",
       "mapUrl",
       "name",

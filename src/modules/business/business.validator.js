@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { BUSINESS_CATEGORIES, INDORE_KSHETRAS } from "../../constants/domain.js";
+import {
+  locationFilterQueryField,
+  locationInputSchema,
+  locationPatchSchema,
+} from "../../utils/location.js";
 import { tryNormalizeIndianMobile } from "../../utils/phone.js";
 import {
   BUSINESS_DAYS,
@@ -215,9 +220,12 @@ export const createBusinessSchema = z
     category: z.enum(BUSINESS_CATEGORIES, {
       error: `Category must be one of: ${BUSINESS_CATEGORIES.join(", ")}`,
     }),
-    kshetra: z.enum(INDORE_KSHETRAS, {
-      error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
-    }),
+    kshetra: z
+      .enum(INDORE_KSHETRAS, {
+        error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
+      })
+      .optional(),
+    location: locationInputSchema.optional(),
     description: cleanOptionalString("Description", 600).optional(),
     address: cleanOptionalString("Business address", 300).optional(),
     mapUrl: optionalSafeHttpUrl("Business map URL").optional(),
@@ -230,7 +238,16 @@ export const createBusinessSchema = z
     businessHours: businessHoursInputSchema.optional(),
     communityOffer: communityOfferInputSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.location && !data.kshetra) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["location"],
+        message: "Provide a structured location (country, state, city) or a legacy Kshetra",
+      });
+    }
+  });
 
 /**
  * Schema for PATCH /api/v1/businesses/mine/:id.
@@ -250,6 +267,7 @@ export const updateBusinessSchema = z
         error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
+    location: locationPatchSchema.optional(),
     description: cleanOptionalString("Description", 600).optional(),
     address: cleanOptionalString("Business address", 300).optional(),
     mapUrl: optionalSafeHttpUrl("Business map URL").optional(),
@@ -303,6 +321,9 @@ export const listPublicBusinessesQuerySchema = z
         error: `Kshetra must be one of: ${INDORE_KSHETRAS.join(", ")}`,
       })
       .optional(),
+    city: locationFilterQueryField("City", 100),
+    state: locationFilterQueryField("State", 80),
+    area: locationFilterQueryField("Area", 120),
     product: z
       .string()
       .transform(sanitizeText)

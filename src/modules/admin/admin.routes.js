@@ -74,6 +74,15 @@ import {
  *         name: kshetra
  *         schema: { type: string, enum: [Annapurna, Balaji, Bijasan, Dakshin, Hiway, Madhya, Meghdoot, Poorvi, Sanyogeetaganj] }
  *       - in: query
+ *         name: city
+ *         schema: { type: string, maxLength: 100 }
+ *       - in: query
+ *         name: state
+ *         schema: { type: string, maxLength: 80 }
+ *       - in: query
+ *         name: area
+ *         schema: { type: string, maxLength: 120 }
+ *       - in: query
  *         name: businessCategory
  *         schema: { type: string }
  *       - in: query

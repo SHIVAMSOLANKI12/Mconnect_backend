@@ -43,6 +43,18 @@ import {
  *           type: string
  *           enum: [Annapurna, Balaji, Bijasan, Dakshin, Hiway, Madhya, Meghdoot, Poorvi, Sanyogeetaganj]
  *       - in: query
+ *         name: city
+ *         schema: { type: string, maxLength: 100 }
+ *         description: Case-insensitive exact match on coarse location city.
+ *       - in: query
+ *         name: state
+ *         schema: { type: string, maxLength: 80 }
+ *         description: Case-insensitive exact match on coarse location state.
+ *       - in: query
+ *         name: area
+ *         schema: { type: string, maxLength: 120 }
+ *         description: Case-insensitive exact match on coarse location area.
+ *       - in: query
  *         name: businessCategory
  *         schema:
  *           type: string

@@ -584,6 +584,7 @@ describe("Phase 4.3 – Public Business Directory APIs", () => {
       fullName: "Rajat Laddha",
       gotra: "Laddha",
       kshetra: "Annapurna",
+      location: null,
       profilePhoto: "https://example.com/owner.jpg",
     });
 
