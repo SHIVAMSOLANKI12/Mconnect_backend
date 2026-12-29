@@ -155,6 +155,8 @@ function createDirectoryStores() {
           showAddress: true,
           ...(overrides.visibility || {}),
         },
+        businessHours: overrides.businessHours ?? undefined,
+        communityOffer: overrides.communityOffer ?? undefined,
         isPrimary: overrides.isPrimary ?? false,
         isActive: overrides.isActive ?? true,
         archivedAt: overrides.archivedAt === undefined ? null : overrides.archivedAt,
@@ -230,6 +232,18 @@ function createDirectoryStores() {
               website: d.website,
               logoUrl: d.logoUrl,
               products: d.products,
+              businessHours: d.businessHours,
+              ...(d.communityOffer?.enabled === true
+                ? {
+                    communityOffer: {
+                      enabled: true,
+                      title: d.communityOffer.title,
+                      description: d.communityOffer.description,
+                      discountPercent: d.communityOffer.discountPercent,
+                      couponCode: d.communityOffer.couponCode,
+                    },
+                  }
+                : {}),
               visibility: {
                 showAddress: d.visibility?.showAddress,
                 showBusinessPhone: d.visibility?.showBusinessPhone,
@@ -248,7 +262,10 @@ function createDirectoryStores() {
                   : {}),
               },
             };
-            if (d.visibility?.showAddress === true) projected.address = d.address;
+            if (d.visibility?.showAddress === true) {
+              projected.address = d.address;
+              projected.mapUrl = d.mapUrl;
+            }
             if (d.visibility?.showBusinessPhone === true) projected.businessPhone = d.businessPhone;
             if (d.visibility?.showWhatsappNumber === true)
               projected.whatsappNumber = d.whatsappNumber;
@@ -620,9 +637,63 @@ describe("Phase 4.3 – Public Business Directory APIs", () => {
     expect(visibleRes.status).toBe(200);
     const vBiz = visibleRes.body.data.business;
     expect(vBiz.address).toBeUndefined();
+    expect(vBiz.mapUrl).toBeUndefined();
     expect(vBiz.businessPhone).toBe("+919826055566");
     expect(vBiz.whatsappNumber).toBe("+919826077788");
     expect(vBiz.owner.profilePhoto).toBeUndefined();
+    expect(vBiz.businessHours).toBeNull();
+    expect(vBiz.communityOffer).toBeUndefined();
+
+    // Disabled draft offer must NEVER leak publicly; enabled offers return allowlisted fields
+    const draftOfferBiz = stores.BusinessModel.addBusiness({
+      ownerUserId: eligibleUser.id,
+      ownerMemberId: optInMember.id,
+      name: "Draft Offer Biz",
+      communityOffer: {
+        enabled: false,
+        title: "SECRET_DRAFT_TITLE",
+        description: "SECRET_DRAFT_DESC",
+        discountPercent: 25,
+        couponCode: "SECRETDRAFT",
+      },
+    });
+    const draftRes = await request(app).get(`/api/v1/businesses/${draftOfferBiz.id}`);
+    expect(draftRes.status).toBe(200);
+    expect(draftRes.body.data.business.communityOffer).toBeUndefined();
+    expect(JSON.stringify(draftRes.body)).not.toContain("SECRET_DRAFT_TITLE");
+    expect(JSON.stringify(draftRes.body)).not.toContain("SECRETDRAFT");
+
+    const enabledOfferBiz = stores.BusinessModel.addBusiness({
+      ownerUserId: eligibleUser.id,
+      ownerMemberId: optInMember.id,
+      name: "Active Offer Biz",
+      businessHours: {
+        timezone: "Asia/Kolkata",
+        days: {
+          monday: { isClosed: false, openTime: "18:00", closeTime: "02:00" },
+          tuesday: { isClosed: true, openTime: null, closeTime: null },
+        },
+      },
+      communityOffer: {
+        enabled: true,
+        title: "Free Consultation",
+        description: "Walk-in Samaj offer",
+        discountPercent: null,
+        couponCode: "",
+      },
+    });
+    const activeOfferRes = await request(app).get(`/api/v1/businesses/${enabledOfferBiz.id}`);
+    expect(activeOfferRes.status).toBe(200);
+    expect(activeOfferRes.body.data.business.businessHours.days.monday).toEqual({
+      isClosed: false,
+      openTime: "18:00",
+      closeTime: "02:00",
+    });
+    expect(activeOfferRes.body.data.business.communityOffer).toEqual({
+      enabled: true,
+      title: "Free Consultation",
+      description: "Walk-in Samaj offer",
+    });
   });
 
   it("enforces public business directory rate limiting and keeps /businesses/mine authenticated", async () => {

@@ -2,9 +2,13 @@ import { z } from "zod";
 import { BUSINESS_CATEGORIES, INDORE_KSHETRAS } from "../../constants/domain.js";
 import { tryNormalizeIndianMobile } from "../../utils/phone.js";
 import {
+  BUSINESS_DAYS,
+  BUSINESS_HOURS_TIMEZONE,
+  BUSINESS_HOURS_TIME_REGEX,
   BUSINESS_OWNER_SORT_FIELDS,
   BUSINESS_PUBLIC_SORT_FIELDS,
   BUSINESS_SORT_ORDERS,
+  COUPON_CODE_REGEX,
   isValidSafeHttpUrl,
 } from "./business.constants.js";
 
@@ -82,6 +86,82 @@ const businessVisibilitySchema = z
   })
   .strict();
 
+const optionalTimeString = (fieldName) =>
+  z
+    .union([z.string(), z.null()])
+    .transform((val) => {
+      if (val === null) return null;
+      const cleaned = sanitizeText(val);
+      return cleaned === "" ? null : cleaned;
+    })
+    .refine((val) => val === null || BUSINESS_HOURS_TIME_REGEX.test(val), {
+      message: `${fieldName} must be in strict 24-hour HH:mm format (00:00-23:59) or null`,
+    });
+
+const businessDayHoursInputSchema = z
+  .object({
+    isClosed: z.boolean().optional(),
+    openTime: optionalTimeString("openTime").optional(),
+    closeTime: optionalTimeString("closeTime").optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide at least one field (isClosed, openTime, closeTime) for a day schedule",
+  });
+
+const businessDaysShape = {};
+for (const day of BUSINESS_DAYS) {
+  businessDaysShape[day] = businessDayHoursInputSchema.optional();
+}
+
+export const businessHoursInputSchema = z
+  .object({
+    timezone: z.literal(BUSINESS_HOURS_TIMEZONE, {
+      error: `timezone must be '${BUSINESS_HOURS_TIMEZONE}'`,
+    }).optional(),
+    days: z
+      .object(businessDaysShape)
+      .strict()
+      .refine((days) => Object.keys(days).length > 0, {
+        message: "Provide at least one day inside businessHours.days",
+      }),
+  })
+  .strict();
+
+const optionalCouponCode = z
+  .union([z.string(), z.null()])
+  .transform((val) => {
+    if (val === null) return null;
+    const cleaned = sanitizeText(val).toUpperCase();
+    return cleaned === "" ? "" : cleaned;
+  })
+  .refine((val) => val === null || val === "" || COUPON_CODE_REGEX.test(val), {
+    message:
+      "couponCode must be 3-30 uppercase letters, digits, hyphens, or underscores",
+  });
+
+export const communityOfferInputSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    title: cleanOptionalString("Offer title", 80).optional(),
+    description: cleanOptionalString("Offer description", 300).optional(),
+    discountPercent: z
+      .union([
+        z
+          .number({ error: "discountPercent must be an integer between 1 and 100 or null" })
+          .int("discountPercent must be an integer")
+          .min(1, "discountPercent must be at least 1")
+          .max(100, "discountPercent cannot exceed 100"),
+        z.null(),
+      ])
+      .optional(),
+    couponCode: optionalCouponCode.optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide at least one field inside communityOffer",
+  });
+
 const positiveIntQuery = (defaultValue, min, max, fieldLabel) =>
   z
     .string()
@@ -147,6 +227,8 @@ export const createBusinessSchema = z
     businessPhone: optionalBusinessPhone("Business phone").optional(),
     whatsappNumber: optionalBusinessPhone("WhatsApp number").optional(),
     visibility: businessVisibilitySchema.optional(),
+    businessHours: businessHoursInputSchema.optional(),
+    communityOffer: communityOfferInputSchema.optional(),
   })
   .strict();
 
@@ -177,6 +259,8 @@ export const updateBusinessSchema = z
     businessPhone: optionalBusinessPhone("Business phone").optional(),
     whatsappNumber: optionalBusinessPhone("WhatsApp number").optional(),
     visibility: businessVisibilitySchema.optional(),
+    businessHours: businessHoursInputSchema.optional(),
+    communityOffer: communityOfferInputSchema.optional(),
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {

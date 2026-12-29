@@ -6,7 +6,14 @@ import {
   COLLECTIONS,
   INDORE_KSHETRAS,
 } from "../constants/domain.js";
-import { isValidSafeHttpUrl } from "../modules/business/business.constants.js";
+import {
+  BUSINESS_HOURS_TIMEZONE,
+  BUSINESS_HOURS_TIME_REGEX,
+  COUPON_CODE_REGEX,
+  isValidSafeHttpUrl,
+  validateMergedBusinessHours,
+  validateMergedCommunityOffer,
+} from "../modules/business/business.constants.js";
 
 const safeHttpUrlValidator = {
   validator(value) {
@@ -85,6 +92,104 @@ const businessNotificationPreferencesSchema = new mongoose.Schema(
       validate: {
         validator: Number.isInteger,
         message: "cooldownMinutes must be an integer",
+      },
+    },
+  },
+  { _id: false }
+);
+
+const dayTimeValidator = {
+  validator(value) {
+    if (value === null || value === undefined) return true;
+    return typeof value === "string" && BUSINESS_HOURS_TIME_REGEX.test(value);
+  },
+  message: "Time must be in strict 24-hour HH:mm format or null",
+};
+
+const dayHoursSchema = new mongoose.Schema(
+  {
+    isClosed: {
+      type: Boolean,
+      default: true,
+    },
+    openTime: {
+      type: String,
+      default: null,
+      validate: dayTimeValidator,
+    },
+    closeTime: {
+      type: String,
+      default: null,
+      validate: dayTimeValidator,
+    },
+  },
+  { _id: false }
+);
+
+const businessHoursSchema = new mongoose.Schema(
+  {
+    timezone: {
+      type: String,
+      enum: [BUSINESS_HOURS_TIMEZONE],
+      default: BUSINESS_HOURS_TIMEZONE,
+      required: true,
+    },
+    days: {
+      monday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      tuesday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      wednesday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      thursday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      friday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      saturday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+      sunday: { type: dayHoursSchema, default: () => ({ isClosed: true, openTime: null, closeTime: null }) },
+    },
+  },
+  { _id: false }
+);
+
+const communityOfferSchema = new mongoose.Schema(
+  {
+    enabled: {
+      type: Boolean,
+      default: false,
+    },
+    title: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+      default: "",
+    },
+    description: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: "",
+    },
+    discountPercent: {
+      type: Number,
+      default: null,
+      min: 1,
+      max: 100,
+      validate: {
+        validator(value) {
+          if (value === null || value === undefined) return true;
+          return Number.isInteger(value);
+        },
+        message: "discountPercent must be an integer between 1 and 100 or null",
+      },
+    },
+    couponCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      maxlength: 30,
+      default: "",
+      validate: {
+        validator(value) {
+          if (!value) return true;
+          return COUPON_CODE_REGEX.test(value);
+        },
+        message: "couponCode must be 3-30 uppercase letters, digits, hyphens, or underscores",
       },
     },
   },
@@ -227,6 +332,31 @@ const businessSchema = new mongoose.Schema(
       type: businessVisibilitySchema,
       default: () => ({}),
     },
+    // Optional 7-day business hours schedule (IST). Undefined/null means "not provided".
+    businessHours: {
+      type: businessHoursSchema,
+      default: undefined,
+      validate: {
+        validator(value) {
+          if (value === undefined || value === null) return true;
+          return validateMergedBusinessHours(value).length === 0;
+        },
+        message: "Invalid businessHours schedule",
+      },
+    },
+    // Optional informational community discount/offer (no payment or checkout logic).
+    // Public APIs must expose ONLY when enabled === true via explicit allowlist.
+    communityOffer: {
+      type: communityOfferSchema,
+      default: undefined,
+      validate: {
+        validator(value) {
+          if (value === undefined || value === null) return true;
+          return validateMergedCommunityOffer(value).length === 0;
+        },
+        message: "Invalid communityOffer configuration",
+      },
+    },
     // Optional owner notification preferences (Phase 5.3). Hidden from public APIs & default toJSON().
     notificationPreferences: {
       type: businessNotificationPreferencesSchema,
@@ -303,6 +433,10 @@ const businessSchema = new mongoose.Schema(
         delete ret.migratedFromMemberId;
         delete ret.qrCodeValue;
         delete ret.notificationPreferences;
+        // Fail-safe: never leak disabled/draft community offers through generic toJSON()
+        if (!ret.communityOffer || ret.communityOffer.enabled !== true) {
+          delete ret.communityOffer;
+        }
         return ret;
       },
     },

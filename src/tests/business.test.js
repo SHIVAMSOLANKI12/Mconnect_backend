@@ -74,8 +74,14 @@ function applyUpdate(doc, update = {}) {
   if (update.$set) {
     for (const [path, val] of Object.entries(update.$set)) {
       if (path.includes(".")) {
-        const [p, c] = path.split(".");
-        doc[p] = { ...(doc[p] || {}), [c]: val };
+        const parts = path.split(".");
+        let cursor = doc;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          const part = parts[i];
+          if (!cursor[part] || typeof cursor[part] !== "object") cursor[part] = {};
+          cursor = cursor[part];
+        }
+        cursor[parts[parts.length - 1]] = cloneDeep(val);
       } else {
         doc[path] = cloneDeep(val);
       }
@@ -1074,5 +1080,261 @@ describe("Phase 4.2 – Business Model & Owner APIs", () => {
       .send(validPayload({ name: "Second Blocked" }));
     expect(writeBlocked.status).toBe(429);
     expect(writeBlocked.body.code).toBe("RATE_LIMIT_EXCEEDED");
+  });
+
+  it("supports businessHours (overnight, closed days, partial day merge, validation, null default) as minor edits", async () => {
+    // Missing hours stay null (never treated as closed)
+    const created = await request(app)
+      .post("/api/v1/businesses")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send(validPayload({ name: "Hours Test Biz" }));
+    expect(created.status).toBe(201);
+    const bizId = created.body.data.business.id;
+    expect(created.body.data.business.businessHours).toBeNull();
+    expect(created.body.data.business.communityOffer).toEqual({
+      enabled: false,
+      title: "",
+      description: "",
+      discountPercent: null,
+      couponCode: "",
+    });
+
+    // Rejects invalid time format, identical open/close, closed day with times, unknown day, wrong timezone
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({
+            businessHours: {
+              days: { monday: { isClosed: false, openTime: "25:00", closeTime: "20:00" } },
+            },
+          })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({
+            businessHours: {
+              days: { monday: { isClosed: false, openTime: "10:00", closeTime: "10:00" } },
+            },
+          })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({
+            businessHours: {
+              days: { monday: { isClosed: true, openTime: "10:00", closeTime: "18:00" } },
+            },
+          })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({
+            businessHours: {
+              days: { funday: { isClosed: true } },
+            },
+          })
+      ).status
+    ).toBe(400);
+
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({
+            businessHours: {
+              timezone: "UTC",
+              days: { monday: { isClosed: true } },
+            },
+          })
+      ).status
+    ).toBe(400);
+
+    // Approve business first to confirm timing updates preserve approval (minor edit)
+    stores.getBusinesses().find((b) => b.id === bizId).approvalStatus = "approved";
+
+    const firstHours = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        businessHours: {
+          days: {
+            monday: { isClosed: false, openTime: "09:30", closeTime: "20:00" },
+            friday: { isClosed: false, openTime: "18:00", closeTime: "02:00" }, // overnight allowed
+          },
+        },
+      });
+    expect(firstHours.status).toBe(200);
+    expect(firstHours.body.data.business.approvalStatus).toBe("approved");
+    expect(firstHours.body.data.business.businessHours.timezone).toBe("Asia/Kolkata");
+    expect(firstHours.body.data.business.businessHours.days.monday).toEqual({
+      isClosed: false,
+      openTime: "09:30",
+      closeTime: "20:00",
+    });
+    expect(firstHours.body.data.business.businessHours.days.friday).toEqual({
+      isClosed: false,
+      openTime: "18:00",
+      closeTime: "02:00",
+    });
+    expect(firstHours.body.data.business.businessHours.days.sunday).toEqual({
+      isClosed: true,
+      openTime: null,
+      closeTime: null,
+    });
+
+    // Partial update of Tuesday preserves Monday & Friday
+    const partialHours = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        businessHours: {
+          days: {
+            tuesday: { isClosed: false, openTime: "10:00", closeTime: "19:00" },
+          },
+        },
+      });
+    expect(partialHours.status).toBe(200);
+    expect(partialHours.body.data.business.approvalStatus).toBe("approved");
+    expect(partialHours.body.data.business.businessHours.days.monday.openTime).toBe("09:30");
+    expect(partialHours.body.data.business.businessHours.days.friday.closeTime).toBe("02:00");
+    expect(partialHours.body.data.business.businessHours.days.tuesday.openTime).toBe("10:00");
+
+    // Partial invalid merged update (changing monday.openTime to match closeTime 20:00) rejected
+    const mergedInvalid = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        businessHours: {
+          days: {
+            monday: { openTime: "20:00" },
+          },
+        },
+      });
+    expect(mergedInvalid.status).toBe(400);
+  });
+
+  it("supports text-only & percentage communityOffer with merged validation and preserves approval", async () => {
+    const created = await request(app)
+      .post("/api/v1/businesses")
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send(validPayload({ name: "Offers Test Biz" }));
+    expect(created.status).toBe(201);
+    const bizId = created.body.data.business.id;
+    stores.getBusinesses().find((b) => b.id === bizId).approvalStatus = "approved";
+
+    // Rejects enabling without a title
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({ communityOffer: { enabled: true } })
+      ).status
+    ).toBe(400);
+
+    // Rejects invalid discountPercent & couponCode
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({ communityOffer: { discountPercent: 101 } })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({ communityOffer: { discountPercent: 12.5 } })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/businesses/mine/${bizId}`)
+          .set("Authorization", `Bearer ${ownerToken}`)
+          .send({ communityOffer: { couponCode: "bad code!" } })
+      ).status
+    ).toBe(400);
+
+    // Text-only enabled offer (no discountPercent)
+    const textOffer = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        communityOffer: {
+          enabled: true,
+          title: "Free Consultation",
+          description: "Valid on walk-in inquiries",
+        },
+      });
+    expect(textOffer.status).toBe(200);
+    expect(textOffer.body.data.business.approvalStatus).toBe("approved");
+    expect(textOffer.body.data.business.communityOffer).toEqual({
+      enabled: true,
+      title: "Free Consultation",
+      description: "Valid on walk-in inquiries",
+      discountPercent: null,
+      couponCode: "",
+    });
+
+    // Partial update adds discountPercent + lowercased couponCode -> uppercased, keeps title/description
+    const pctOffer = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        communityOffer: {
+          discountPercent: 15,
+          couponCode: "abmm_15",
+        },
+      });
+    expect(pctOffer.status).toBe(200);
+    expect(pctOffer.body.data.business.approvalStatus).toBe("approved");
+    expect(pctOffer.body.data.business.communityOffer).toEqual({
+      enabled: true,
+      title: "Free Consultation",
+      description: "Valid on walk-in inquiries",
+      discountPercent: 15,
+      couponCode: "ABMM_15",
+    });
+
+    // Disabling keeps owner draft visible to owner
+    const disabled = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({ communityOffer: { enabled: false } });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.data.business.communityOffer.enabled).toBe(false);
+    expect(disabled.body.data.business.communityOffer.title).toBe("Free Consultation");
+    expect(disabled.body.data.business.communityOffer.couponCode).toBe("ABMM_15");
+
+    // Partial update clearing title while enabled fails merged validation
+    await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({ communityOffer: { enabled: true } });
+    const badClear = await request(app)
+      .patch(`/api/v1/businesses/mine/${bizId}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({ communityOffer: { title: "" } });
+    expect(badClear.status).toBe(400);
   });
 });

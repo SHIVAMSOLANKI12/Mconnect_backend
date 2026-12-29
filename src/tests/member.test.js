@@ -78,6 +78,45 @@ function applySort(arr, sortObj) {
 function createInMemoryMemberStores() {
   const users = [];
   const members = [];
+  const businesses = [];
+
+  const BusinessStore = {
+    addBusiness(overrides = {}) {
+      const id = createObjectId();
+      const doc = {
+        id,
+        _id: { toString: () => id },
+        ownerUserId: overrides.ownerUserId,
+        ownerMemberId: overrides.ownerMemberId,
+        name: overrides.name || "Registered Test Biz",
+        designation: overrides.designation || "",
+        category: overrides.category || "Textiles & Garments",
+        kshetra: overrides.kshetra || "Annapurna",
+        logoUrl: overrides.logoUrl || "",
+        website: overrides.website || "",
+        address: overrides.address || "Secret Biz Address",
+        mapUrl: overrides.mapUrl || "https://maps.google.com/?q=biz",
+        businessPhone: overrides.businessPhone || "+919826011122",
+        whatsappNumber: overrides.whatsappNumber || "+919826033344",
+        qrCodeValue: overrides.qrCodeValue || "SHOULD_NEVER_APPEAR_RAW_TOKEN_32",
+        visibility: {
+          showAddress: true,
+          showBusinessPhone: false,
+          showWhatsappNumber: false,
+          ...(overrides.visibility || {}),
+        },
+        businessHours: overrides.businessHours ?? null,
+        communityOffer: overrides.communityOffer ?? undefined,
+        isPrimary: Boolean(overrides.isPrimary),
+        isActive: overrides.isActive ?? true,
+        archivedAt: overrides.archivedAt ?? null,
+        approvalStatus: overrides.approvalStatus ?? "approved",
+        createdAt: overrides.createdAt || new Date(),
+      };
+      businesses.push(doc);
+      return doc;
+    },
+  };
 
   const UserModel = {
     addUser(overrides = {}) {
@@ -202,46 +241,124 @@ function createInMemoryMemberStores() {
         visibility: { ...m.visibility },
       }));
 
+      const runLookup = (doc, lookupSpec) => {
+        if (lookupSpec.from === "businesses") {
+          const matched = businesses
+            .filter(
+              (b) =>
+                b.ownerMemberId === doc.id &&
+                b.ownerUserId === doc.userId &&
+                b.approvalStatus === "approved" &&
+                b.isActive === true &&
+                (b.archivedAt === null || b.archivedAt === undefined)
+            )
+            .sort((a, b) => {
+              if (Boolean(b.isPrimary) !== Boolean(a.isPrimary)) {
+                return Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary));
+              }
+              return b.createdAt.getTime() - a.createdAt.getTime();
+            })
+            .slice(0, 10)
+            .map((b) => ({
+              _id: b._id,
+              id: b.id,
+              name: b.name,
+              designation: b.designation,
+              category: b.category,
+              kshetra: b.kshetra,
+              logoUrl: b.logoUrl,
+              website: b.website,
+              ...(b.visibility?.showAddress === true ? { mapUrl: b.mapUrl } : {}),
+              visibility: { showAddress: b.visibility?.showAddress },
+              isPrimary: b.isPrimary,
+              businessHours: b.businessHours,
+              ...(b.communityOffer?.enabled === true
+                ? {
+                    communityOffer: {
+                      enabled: true,
+                      title: b.communityOffer.title,
+                      description: b.communityOffer.description,
+                      discountPercent: b.communityOffer.discountPercent,
+                      couponCode: b.communityOffer.couponCode,
+                    },
+                  }
+                : {}),
+            }));
+          return { ...doc, [lookupSpec.as]: matched };
+        }
+        const matchedUser = users.find((u) => u.id === doc.userId);
+        return {
+          ...doc,
+          [lookupSpec.as]: matchedUser
+            ? [
+                {
+                  status: matchedUser.status,
+                  emailVerifiedAt: matchedUser.emailVerifiedAt,
+                  mobileVerifiedAt: matchedUser.mobileVerifiedAt,
+                },
+              ]
+            : [],
+        };
+      };
+
+      const matchAdvanced = (doc, cond) => {
+        if (cond.$or) {
+          return cond.$or.some((sub) => matchAdvanced(doc, sub));
+        }
+        if (cond.$and) {
+          return cond.$and.every((sub) => matchAdvanced(doc, sub));
+        }
+        if (cond.$expr?.$eq && Array.isArray(cond.$expr.$eq)) {
+          const [lhs, rhs] = cond.$expr.$eq;
+          if (lhs?.$size === "$linkedBusinesses") {
+            return (doc.linkedBusinesses?.length || 0) === rhs;
+          }
+        }
+        for (const [key, expected] of Object.entries(cond)) {
+          if (key === "linkedBusinesses.category") {
+            if (!(doc.linkedBusinesses || []).some((b) => b.category === expected)) return false;
+            continue;
+          }
+          if (!matchStage(doc, { [key]: expected })) return false;
+        }
+        return true;
+      };
+
       for (const stage of pipeline) {
         if (stage.$match) {
-          rows = rows.filter((doc) => matchStage(doc, stage.$match));
+          rows = rows.filter((doc) => matchAdvanced(doc, stage.$match));
         } else if (stage.$lookup) {
-          rows = rows.map((doc) => {
-            const matchedUser = users.find((u) => u.id === doc.userId);
-            return {
-              ...doc,
-              [stage.$lookup.as]: matchedUser
-                ? [
-                    {
-                      status: matchedUser.status,
-                      emailVerifiedAt: matchedUser.emailVerifiedAt,
-                      mobileVerifiedAt: matchedUser.mobileVerifiedAt,
-                    },
-                  ]
-                : [],
-            };
-          });
+          rows = rows.map((doc) => runLookup(doc, stage.$lookup));
         } else if (stage.$unwind) {
           const field = stage.$unwind.slice(1);
           rows = rows.flatMap((doc) =>
             (doc[field] || []).map((val) => ({ ...doc, [field]: val }))
           );
         } else if (stage.$project) {
-          rows = rows.map((doc) => ({
-            _id: doc._id,
-            id: doc.id,
-            fullName: doc.fullName,
-            gotra: doc.gotra,
-            kshetra: doc.kshetra,
-            abmmId: doc.abmmId,
-            profilePhoto: doc.profilePhoto,
-            cardTheme: doc.cardTheme,
-            business: doc.business,
-            visibility: doc.visibility,
-            mobile: doc.mobile,
-            createdAt: doc.createdAt,
-            isMobileVerified: Boolean(doc.account?.mobileVerifiedAt),
-          }));
+          rows = rows.map((doc) => {
+            if (stage.$project.userId === 0) {
+              const copy = { ...doc };
+              delete copy.userId;
+              return copy;
+            }
+            return {
+              _id: doc._id,
+              id: doc.id,
+              ...(stage.$project.userId ? { userId: doc.userId } : {}),
+              fullName: doc.fullName,
+              gotra: doc.gotra,
+              kshetra: doc.kshetra,
+              abmmId: doc.abmmId,
+              profilePhoto: doc.profilePhoto,
+              cardTheme: doc.cardTheme,
+              business: doc.business,
+              ...(stage.$project.linkedBusinesses ? { linkedBusinesses: doc.linkedBusinesses } : {}),
+              visibility: doc.visibility,
+              mobile: doc.mobile,
+              createdAt: doc.createdAt,
+              isMobileVerified: Boolean(doc.account?.mobileVerifiedAt),
+            };
+          });
         } else if (stage.$limit !== undefined) {
           rows = rows.slice(0, stage.$limit);
         } else if (stage.$facet) {
@@ -250,6 +367,14 @@ function createInMemoryMemberStores() {
             if (sub.$sort) dataRows = applySort(dataRows, sub.$sort);
             if (sub.$skip) dataRows = dataRows.slice(sub.$skip);
             if (sub.$limit !== undefined) dataRows = dataRows.slice(0, sub.$limit);
+            if (sub.$lookup) dataRows = dataRows.map((doc) => runLookup(doc, sub.$lookup));
+            if (sub.$project?.userId === 0) {
+              dataRows = dataRows.map((doc) => {
+                const copy = { ...doc };
+                delete copy.userId;
+                return copy;
+              });
+            }
           }
           return [
             {
@@ -264,7 +389,7 @@ function createInMemoryMemberStores() {
     },
   };
 
-  return { users, members, UserModel, MemberModel };
+  return { users, members, businesses, UserModel, MemberModel, BusinessStore };
 }
 
 describe("Member Profile APIs (Phase 3.1) & Community Directory APIs (Phase 3.2)", () => {
@@ -700,5 +825,138 @@ describe("Member Profile APIs (Phase 3.1) & Community Directory APIs (Phase 3.2)
     expect(verified.mobile).toBe("+919826099999");
     expect(verified.homeAddress).toBeUndefined();
     expect(verified.homeMapUrl).toBeUndefined();
+  });
+
+  it("links only eligible registered businesses, enforces privacy, and updates category filtering cleanly", async () => {
+    const u1 = stores.UserModel.addUser();
+    const m1 = await stores.MemberModel.create({
+      userId: u1.id,
+      fullName: "Linked Member One",
+      gotra: "Somani",
+      kshetra: "Annapurna",
+      approvalStatus: "approved",
+      homeAddress: "SECRET_HOME_1",
+      homeMapUrl: "https://maps.google.com/?q=home1",
+      business: { name: "Legacy Old Name", category: "Hardware & Building" },
+      visibility: { showBusinessInfo: true },
+    });
+
+    // Eligible registered business (hidden mapUrl via showAddress: false + enabled text-only offer)
+    const eligibleBiz = stores.BusinessStore.addBusiness({
+      ownerUserId: u1.id,
+      ownerMemberId: m1.id,
+      name: "Verified Textiles Hub",
+      category: "Textiles & Garments",
+      visibility: { showAddress: false, showBusinessPhone: true, showWhatsappNumber: true },
+      communityOffer: { enabled: true, title: "Special Samaj Pricing", discountPercent: null },
+      businessHours: {
+        timezone: "Asia/Kolkata",
+        days: { monday: { isClosed: false, openTime: "10:00", closeTime: "20:00" } },
+      },
+    });
+    // Ineligible businesses (pending, archived, mismatched ownerUserId) must NOT link
+    stores.BusinessStore.addBusiness({
+      ownerUserId: u1.id,
+      ownerMemberId: m1.id,
+      name: "Pending Biz",
+      category: "Jewellery & Gems",
+      approvalStatus: "pending",
+    });
+    stores.BusinessStore.addBusiness({
+      ownerUserId: u1.id,
+      ownerMemberId: m1.id,
+      name: "Archived Biz",
+      category: "Jewellery & Gems",
+      archivedAt: new Date(),
+    });
+    stores.BusinessStore.addBusiness({
+      ownerUserId: createObjectId(),
+      ownerMemberId: m1.id,
+      name: "Mismatched User Biz",
+      category: "Jewellery & Gems",
+    });
+
+    // Legacy-only member (no eligible registered business) — fallback category still matches
+    const u2 = stores.UserModel.addUser();
+    const m2 = await stores.MemberModel.create({
+      userId: u2.id,
+      fullName: "Legacy Only Member",
+      gotra: "Laddha",
+      kshetra: "Madhya",
+      approvalStatus: "approved",
+      business: { name: "Old Hardware Shop", category: "Hardware & Building" },
+      visibility: { showBusinessInfo: true },
+    });
+
+    // Hidden business member — must NOT be inferable via businessCategory filter
+    const u3 = stores.UserModel.addUser();
+    const m3 = await stores.MemberModel.create({
+      userId: u3.id,
+      fullName: "Hidden Biz Member",
+      gotra: "Rathi",
+      kshetra: "Balaji",
+      approvalStatus: "approved",
+      business: { name: "Hidden Shop", category: "Textiles & Garments" },
+      visibility: { showBusinessInfo: false },
+    });
+    stores.BusinessStore.addBusiness({
+      ownerUserId: u3.id,
+      ownerMemberId: m3.id,
+      name: "Hidden Registered Textiles",
+      category: "Textiles & Garments",
+    });
+
+    // Detail response includes ONLY eligible linked business + keeps legacy `business`
+    const detail = await request(app).get(`/api/v1/members/${m1.id}`);
+    expect(detail.status).toBe(200);
+    const member = detail.body.data.member;
+    expect(member.business.name).toBe("Legacy Old Name"); // backward compatibility preserved
+    expect(member.businesses).toHaveLength(1);
+    expect(member.businesses[0].id).toBe(eligibleBiz.id);
+    expect(member.businesses[0].name).toBe("Verified Textiles Hub");
+    expect(member.businesses[0].mapUrl).toBeUndefined(); // hidden because showAddress: false
+    expect(member.businesses[0].address).toBeUndefined();
+    expect(member.businesses[0].businessPhone).toBeUndefined();
+    expect(member.businesses[0].whatsappNumber).toBeUndefined();
+    expect(member.businesses[0].ownerUserId).toBeUndefined();
+    expect(member.businesses[0].ownerMemberId).toBeUndefined();
+    expect(member.businesses[0].qrCodeValue).toBeUndefined();
+    expect(member.businesses[0].communityOffer).toEqual({
+      enabled: true,
+      title: "Special Samaj Pricing",
+    });
+    expect(JSON.stringify(detail.body)).not.toContain("SHOULD_NEVER_APPEAR_RAW_TOKEN_32");
+    expect(JSON.stringify(detail.body)).not.toContain("SECRET_HOME_1");
+
+    // Public list with no category filter enriches `businesses[]`
+    const allList = await request(app).get("/api/v1/members");
+    expect(allList.status).toBe(200);
+    const hiddenRow = allList.body.data.members.find((x) => x.id === m3.id);
+    expect(hiddenRow.business).toBeUndefined();
+    expect(hiddenRow.businesses).toBeUndefined();
+
+    // Category filter: Textiles & Garments matches m1 (linked), excludes m3 (showBusinessInfo: false)
+    const texRes = await request(app)
+      .get("/api/v1/members")
+      .query({ businessCategory: "Textiles & Garments" });
+    expect(texRes.status).toBe(200);
+    expect(texRes.body.data.members.map((x) => x.id)).toEqual([m1.id]);
+    expect(texRes.body.data.pagination.total).toBe(1);
+
+    // Category filter: Hardware & Building matches m2 (legacy fallback), excludes m1 (because m1 HAS an eligible linked business)
+    const hwRes = await request(app)
+      .get("/api/v1/members")
+      .query({ businessCategory: "Hardware & Building" });
+    expect(hwRes.status).toBe(200);
+    expect(hwRes.body.data.members.map((x) => x.id)).toEqual([m2.id]);
+    expect(hwRes.body.data.pagination.total).toBe(1);
+
+    // Category filter: Jewellery & Gems matches 0 (pending/archived/mismatched excluded)
+    const jwRes = await request(app)
+      .get("/api/v1/members")
+      .query({ businessCategory: "Jewellery & Gems" });
+    expect(jwRes.status).toBe(200);
+    expect(jwRes.body.data.members).toHaveLength(0);
+    expect(jwRes.body.data.pagination.total).toBe(0);
   });
 });

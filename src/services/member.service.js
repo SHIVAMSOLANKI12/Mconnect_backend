@@ -1,11 +1,17 @@
 import mongoose from "mongoose";
 import {
+  BUSINESS_APPROVAL_STATUSES,
   COLLECTIONS,
   HTTP_STATUS,
   MEMBER_APPROVAL_STATUSES,
   USER_STATUSES,
 } from "../constants/domain.js";
 import { Member, OWNER_MEMBER_PROJECTION, PUBLIC_MEMBER_PROJECTION } from "../models/Member.js";
+import {
+  DEFAULT_MAX_ACTIVE_BUSINESSES,
+  formatBusinessHours,
+  formatPublicCommunityOffer,
+} from "../modules/business/business.constants.js";
 import { AppError } from "../utils/AppError.js";
 
 function escapeRegex(input) {
@@ -27,6 +33,95 @@ const PUBLIC_PROJECTION_STAGE = {
     $ne: [{ $ifNull: ["$account.mobileVerifiedAt", null] }, null],
   },
 };
+
+/**
+ * Safe read-only `$lookup` linking public approved Member profiles to their
+ * publicly eligible registered Businesses via BOTH `ownerMemberId` and `ownerUserId`.
+ * Never projects private contacts, addresses, owner IDs, QR tokens, notification
+ * preferences, moderation metadata, or disabled community offers.
+ */
+export const PUBLIC_LINKED_BUSINESSES_LOOKUP_STAGE = {
+  $lookup: {
+    from: COLLECTIONS.BUSINESSES,
+    let: {
+      memberId: "$_id",
+      ownerUserId: "$userId",
+    },
+    pipeline: [
+      {
+        $match: {
+          $expr: {
+            $and: [
+              { $eq: ["$ownerMemberId", "$$memberId"] },
+              { $eq: ["$ownerUserId", "$$ownerUserId"] },
+            ],
+          },
+          approvalStatus: BUSINESS_APPROVAL_STATUSES.APPROVED,
+          isActive: true,
+          archivedAt: null,
+        },
+      },
+      { $sort: { isPrimary: -1, createdAt: -1, _id: -1 } },
+      { $limit: DEFAULT_MAX_ACTIVE_BUSINESSES },
+      {
+        $project: {
+          name: 1,
+          designation: 1,
+          category: 1,
+          kshetra: 1,
+          logoUrl: 1,
+          website: 1,
+          mapUrl: {
+            $cond: [{ $eq: ["$visibility.showAddress", true] }, "$mapUrl", "$$REMOVE"],
+          },
+          visibility: {
+            showAddress: "$visibility.showAddress",
+          },
+          isPrimary: 1,
+          businessHours: 1,
+          communityOffer: {
+            $cond: [
+              { $eq: ["$communityOffer.enabled", true] },
+              {
+                enabled: true,
+                title: "$communityOffer.title",
+                description: "$communityOffer.description",
+                discountPercent: "$communityOffer.discountPercent",
+                couponCode: "$communityOffer.couponCode",
+              },
+              "$$REMOVE",
+            ],
+          },
+        },
+      },
+    ],
+    as: "linkedBusinesses",
+  },
+};
+
+/**
+ * Explicit allowlist formatter for read-only linked business summaries inside
+ * public member responses. Double-guards `showAddress` for `mapUrl` and strips
+ * disabled offers and all internal/private fields.
+ */
+export function formatPublicLinkedBusiness(biz) {
+  const showAddress = biz.visibility?.showAddress === true;
+  const publicOffer = formatPublicCommunityOffer(biz.communityOffer);
+
+  return {
+    id: biz._id.toString(),
+    name: biz.name,
+    designation: biz.designation || "",
+    category: biz.category,
+    kshetra: biz.kshetra,
+    logoUrl: biz.logoUrl || "",
+    website: biz.website || "",
+    ...(showAddress ? { mapUrl: biz.mapUrl || "" } : {}),
+    isPrimary: Boolean(biz.isPrimary),
+    businessHours: formatBusinessHours(biz.businessHours),
+    ...(publicOffer ? { communityOffer: publicOffer } : {}),
+  };
+}
 
 const ACTIVE_VERIFIED_ACCOUNT_STAGES = [
   {
@@ -101,12 +196,18 @@ export function formatOwnMemberProfile(member) {
  * - NEVER exposes email, userId, homeAddress, homeMapUrl, or internal account/DB fields.
  * - Exposes mobile ONLY when BOTH `visibility.showMobile === true` AND `isMobileVerified === true`.
  * - Respects `showBusinessInfo` and `showProfilePhoto` visibility preferences.
+ * - Includes read-only `businesses` array of eligible registered businesses alongside legacy
+ *   `business` subdocument when `showBusinessInfo` is not `false`.
  */
 export function formatPublicMemberProfile(member, { isMobileVerified = false } = {}) {
   const showMobile = Boolean(member.visibility?.showMobile);
   const showBusinessInfo = member.visibility?.showBusinessInfo ?? true;
   const showProfilePhoto = member.visibility?.showProfilePhoto ?? true;
   const verifiedMobileFlag = Boolean(isMobileVerified || member.isMobileVerified);
+
+  const linkedBusinesses = Array.isArray(member.linkedBusinesses)
+    ? member.linkedBusinesses.map(formatPublicLinkedBusiness)
+    : [];
 
   return {
     id: member._id.toString(),
@@ -128,6 +229,7 @@ export function formatPublicMemberProfile(member, { isMobileVerified = false } =
             website: member.business?.website || "",
             products: Array.isArray(member.business?.products) ? member.business.products : [],
           },
+          businesses: linkedBusinesses,
         }
       : {}),
   };
@@ -345,7 +447,8 @@ export function createMemberService({ MemberModel = Member } = {}) {
     }
 
     if (businessCategory) {
-      match["business.category"] = businessCategory;
+      // Hidden business information must never be inferable via category filtering
+      match["visibility.showBusinessInfo"] = { $ne: false };
     }
 
     if (gotra && gotra.length > 0) {
@@ -360,17 +463,65 @@ export function createMemberService({ MemberModel = Member } = {}) {
     const sortStage = { [sortBy]: direction, _id: direction };
     const skip = (page - 1) * limit;
 
-    const pipeline = [
-      ...(Object.keys(match).length > 0 ? [{ $match: match }] : []),
-      ...ACTIVE_VERIFIED_ACCOUNT_STAGES,
-      { $project: PUBLIC_PROJECTION_STAGE },
-      {
-        $facet: {
-          data: [{ $sort: sortStage }, { $skip: skip }, { $limit: limit }],
-          total: [{ $count: "count" }],
+    let pipeline;
+    if (businessCategory) {
+      // Filter using eligible linked businesses BEFORE pagination/total count.
+      // Legacy Member.business.category fallback applies ONLY when NO eligible linked business exists.
+      pipeline = [
+        { $match: match },
+        ...ACTIVE_VERIFIED_ACCOUNT_STAGES,
+        PUBLIC_LINKED_BUSINESSES_LOOKUP_STAGE,
+        {
+          $match: {
+            $or: [
+              { "linkedBusinesses.category": businessCategory },
+              {
+                $and: [
+                  { $expr: { $eq: [{ $size: "$linkedBusinesses" }, 0] } },
+                  { "business.category": businessCategory },
+                ],
+              },
+            ],
+          },
         },
-      },
-    ];
+        {
+          $project: {
+            ...PUBLIC_PROJECTION_STAGE,
+            linkedBusinesses: 1,
+          },
+        },
+        {
+          $facet: {
+            data: [{ $sort: sortStage }, { $skip: skip }, { $limit: limit }],
+            total: [{ $count: "count" }],
+          },
+        },
+      ];
+    } else {
+      // Avoid unnecessary lookups: enrich only the paginated page (max 50 members)
+      pipeline = [
+        { $match: match },
+        ...ACTIVE_VERIFIED_ACCOUNT_STAGES,
+        {
+          $project: {
+            ...PUBLIC_PROJECTION_STAGE,
+            userId: 1,
+          },
+        },
+        {
+          $facet: {
+            data: [
+              { $sort: sortStage },
+              { $skip: skip },
+              { $limit: limit },
+              PUBLIC_LINKED_BUSINESSES_LOOKUP_STAGE,
+              { $project: { userId: 0 } },
+            ],
+            total: [{ $count: "count" }],
+          },
+        },
+      ];
+    }
 
     const [result] = await MemberModel.aggregate(pipeline);
     const docs = result?.data || [];
@@ -407,7 +558,13 @@ export function createMemberService({ MemberModel = Member } = {}) {
         },
       },
       ...ACTIVE_VERIFIED_ACCOUNT_STAGES,
-      { $project: PUBLIC_PROJECTION_STAGE },
+      PUBLIC_LINKED_BUSINESSES_LOOKUP_STAGE,
+      {
+        $project: {
+          ...PUBLIC_PROJECTION_STAGE,
+          linkedBusinesses: 1,
+        },
+      },
       { $limit: 1 },
     ];
 

@@ -538,6 +538,8 @@ export function buildSwaggerSpec(env) {
                 items: { type: "string", maxLength: 80 },
               },
               visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              businessHours: { $ref: "#/components/schemas/BusinessHoursInput" },
+              communityOffer: { $ref: "#/components/schemas/CommunityOfferInput" },
             },
           },
           AdminBusinessSummary: {
@@ -595,6 +597,11 @@ export function buildSwaggerSpec(env) {
                   businessPhone: { type: "string", nullable: true },
                   whatsappNumber: { type: "string", nullable: true },
                   visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+                  businessHours: {
+                    allOf: [{ $ref: "#/components/schemas/BusinessHours" }],
+                    nullable: true,
+                  },
+                  communityOffer: { $ref: "#/components/schemas/CommunityOffer" },
                   approvalReviewedBy: { type: "string", nullable: true },
                 },
               },
@@ -647,6 +654,11 @@ export function buildSwaggerSpec(env) {
               logoUrl: { type: "string" },
               products: { type: "array", items: { type: "string" } },
               visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              businessHours: {
+                allOf: [{ $ref: "#/components/schemas/BusinessHours" }],
+                nullable: true,
+              },
+              communityOffer: { $ref: "#/components/schemas/CommunityOffer" },
               isPrimary: { type: "boolean", example: false },
               isActive: { type: "boolean", example: true },
               archivedAt: { type: "string", format: "date-time", nullable: true },
@@ -777,7 +789,13 @@ export function buildSwaggerSpec(env) {
               },
               business: {
                 allOf: [{ $ref: "#/components/schemas/MemberBusiness" }],
-                description: "Included only when showBusinessInfo is true.",
+                description: "Legacy embedded business subdocument. Included only when showBusinessInfo is true. Never presented as an approved registered business.",
+              },
+              businesses: {
+                type: "array",
+                maxItems: 10,
+                items: { $ref: "#/components/schemas/PublicLinkedBusinessSummary" },
+                description: "Read-only list of publicly eligible approved, active, non-archived registered businesses linked via ownerMemberId and ownerUserId. Included only when showBusinessInfo is true.",
               },
             },
           },
@@ -818,6 +836,117 @@ export function buildSwaggerSpec(env) {
               showBusinessPhone: { type: "boolean", default: false },
               showWhatsappNumber: { type: "boolean", default: false },
               showAddress: { type: "boolean", default: true },
+            },
+          },
+          BusinessDayHours: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              isClosed: { type: "boolean", example: false },
+              openTime: { type: "string", nullable: true, pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", example: "10:00" },
+              closeTime: { type: "string", nullable: true, pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", example: "20:30" },
+            },
+          },
+          BusinessHours: {
+            type: "object",
+            description: "Structured 7-day business hours in IST (Asia/Kolkata). Supports overnight hours (closeTime < openTime). Rejects identical openTime and closeTime. Null on business responses means hours are not provided (never treated as closed).",
+            properties: {
+              timezone: { type: "string", enum: ["Asia/Kolkata"], example: "Asia/Kolkata" },
+              days: {
+                type: "object",
+                properties: {
+                  monday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  tuesday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  wednesday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  thursday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  friday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  saturday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  sunday: { $ref: "#/components/schemas/BusinessDayHours" },
+                },
+              },
+            },
+          },
+          BusinessHoursInput: {
+            type: "object",
+            additionalProperties: false,
+            required: ["days"],
+            description: "Partial day updates preserve untouched days; final merged schedule is validated before save. Minor edit (preserves approval and QR eligibility).",
+            properties: {
+              timezone: { type: "string", enum: ["Asia/Kolkata"], example: "Asia/Kolkata" },
+              days: {
+                type: "object",
+                additionalProperties: false,
+                minProperties: 1,
+                properties: {
+                  monday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  tuesday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  wednesday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  thursday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  friday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  saturday: { $ref: "#/components/schemas/BusinessDayHours" },
+                  sunday: { $ref: "#/components/schemas/BusinessDayHours" },
+                },
+              },
+            },
+          },
+          CommunityOffer: {
+            type: "object",
+            description: "Informational community discount/offer config (no payments, checkout, or redemption tracking). Owner/admin view returns full config including disabled drafts.",
+            properties: {
+              enabled: { type: "boolean", example: true },
+              title: { type: "string", maxLength: 80, example: "Special Samaj Pricing" },
+              description: { type: "string", maxLength: 300, example: "Mention MConnect at the counter." },
+              discountPercent: { type: "integer", nullable: true, minimum: 1, maximum: 100, example: 10 },
+              couponCode: { type: "string", maxLength: 30, example: "ABMM10" },
+            },
+          },
+          CommunityOfferInput: {
+            type: "object",
+            additionalProperties: false,
+            description: "Partial updates are merged and validated before save. When enabled=true, title (min 2 chars) is required; discountPercent is optional (supports text-only offers). Minor edit (preserves approval and QR eligibility). Public coupon codes are NOT restricted to verified members.",
+            properties: {
+              enabled: { type: "boolean", example: true },
+              title: { type: "string", maxLength: 80, example: "Free Consultation" },
+              description: { type: "string", maxLength: 300, example: "Complimentary initial checkup." },
+              discountPercent: { type: "integer", nullable: true, minimum: 1, maximum: 100, example: 15 },
+              couponCode: { type: "string", nullable: true, maxLength: 30, pattern: "^[A-Z0-9_-]{3,30}$", example: "ABMM15" },
+            },
+          },
+          PublicCommunityOffer: {
+            type: "object",
+            description: "Publicly displayed informational offer (included ONLY when enabled is true). Disabled offers are omitted entirely so drafts never leak. Coupon codes are publicly visible and not restricted to verified members.",
+            properties: {
+              enabled: { type: "boolean", enum: [true], example: true },
+              title: { type: "string", example: "Special Samaj Pricing" },
+              description: { type: "string", example: "Mention MConnect at the counter." },
+              discountPercent: { type: "integer", minimum: 1, maximum: 100, example: 10 },
+              couponCode: { type: "string", example: "ABMM10" },
+            },
+          },
+          PublicLinkedBusinessSummary: {
+            type: "object",
+            description: "Read-only public summary of an eligible approved, active, non-archived business linked via ownerMemberId and ownerUserId. Excludes owner IDs, contacts, addresses, QR tokens, moderation fields, and disabled offers.",
+            properties: {
+              id: { type: "string", example: "676a6b8c4e1a2b3c4d5e6f80" },
+              name: { type: "string", example: "Laddha Silk Emporium" },
+              designation: { type: "string", example: "Founder & Partner" },
+              category: { type: "string", example: "Textiles & Garments" },
+              kshetra: { type: "string", example: "Annapurna" },
+              logoUrl: { type: "string" },
+              website: { type: "string" },
+              mapUrl: {
+                type: "string",
+                description: "Included ONLY when business visibility.showAddress is true.",
+              },
+              isPrimary: { type: "boolean", example: false },
+              businessHours: {
+                allOf: [{ $ref: "#/components/schemas/BusinessHours" }],
+                nullable: true,
+              },
+              communityOffer: {
+                allOf: [{ $ref: "#/components/schemas/PublicCommunityOffer" }],
+                description: "Included ONLY when communityOffer.enabled is true.",
+              },
             },
           },
           CreateBusinessRequest: {
@@ -872,13 +1001,15 @@ export function buildSwaggerSpec(env) {
               businessPhone: { type: "string", nullable: true, example: "9826011122" },
               whatsappNumber: { type: "string", nullable: true, example: "9826011122" },
               visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              businessHours: { $ref: "#/components/schemas/BusinessHoursInput" },
+              communityOffer: { $ref: "#/components/schemas/CommunityOfferInput" },
             },
           },
           UpdateBusinessRequest: {
             type: "object",
             additionalProperties: false,
             description:
-              "Major fields (`name`, `category`, `address`, `products`, `website`, `mapUrl`) reset an approved business back to `pending`.",
+              "Major fields (`name`, `category`, `address`, `products`, `website`, `mapUrl`) reset an approved business back to `pending`. `businessHours` and `communityOffer` are minor edits.",
             properties: {
               name: { type: "string", minLength: 2, maxLength: 150 },
               designation: { type: "string", maxLength: 120 },
@@ -924,6 +1055,8 @@ export function buildSwaggerSpec(env) {
               businessPhone: { type: "string", nullable: true },
               whatsappNumber: { type: "string", nullable: true },
               visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              businessHours: { $ref: "#/components/schemas/BusinessHoursInput" },
+              communityOffer: { $ref: "#/components/schemas/CommunityOfferInput" },
             },
           },
           OwnerBusiness: {
@@ -945,6 +1078,11 @@ export function buildSwaggerSpec(env) {
               businessPhone: { type: "string", nullable: true, example: "+919826011122" },
               whatsappNumber: { type: "string", nullable: true, example: "+919826011122" },
               visibility: { $ref: "#/components/schemas/BusinessVisibility" },
+              businessHours: {
+                allOf: [{ $ref: "#/components/schemas/BusinessHours" }],
+                nullable: true,
+              },
+              communityOffer: { $ref: "#/components/schemas/CommunityOffer" },
               isPrimary: { type: "boolean", example: false },
               isActive: { type: "boolean", example: true },
               archivedAt: { type: "string", format: "date-time", nullable: true },
@@ -1414,10 +1552,21 @@ export function buildSwaggerSpec(env) {
                 type: "string",
                 description: "Included ONLY when visibility.showAddress is true.",
               },
-              mapUrl: { type: "string" },
+              mapUrl: {
+                type: "string",
+                description: "Included ONLY when visibility.showAddress is true.",
+              },
               website: { type: "string" },
               logoUrl: { type: "string" },
               products: { type: "array", items: { type: "string" } },
+              businessHours: {
+                allOf: [{ $ref: "#/components/schemas/BusinessHours" }],
+                nullable: true,
+              },
+              communityOffer: {
+                allOf: [{ $ref: "#/components/schemas/PublicCommunityOffer" }],
+                description: "Included ONLY when communityOffer.enabled is true.",
+              },
               businessPhone: {
                 type: "string",
                 description: "Included ONLY when visibility.showBusinessPhone is true and value is set.",

@@ -933,7 +933,9 @@ describe("Phase 4.4 – Admin Business Moderation & Audit Integration", () => {
       "approvalReviewedBy",
       "approvalStatus",
       "archivedAt",
+      "businessHours",
       "category",
+      "communityOffer",
       "description",
       "designation",
       "id",
@@ -1074,5 +1076,67 @@ describe("Phase 4.4 – Admin Business Moderation & Audit Integration", () => {
       { session: { id: "s-biz-san" } }
     );
     expect(cleanEntry.metadata).toEqual({ note: "ok", nested: { keep: true } });
+  });
+
+  it("handles admin minor edits for businessHours and communityOffer with semantic audit diffing", async () => {
+    const biz = stores.BusinessModel.addBusiness({
+      ownerUserId: ownerUser.id,
+      ownerMemberId: ownerMember.id,
+      name: "Offer Hours Admin Biz",
+      approvalStatus: BUSINESS_APPROVAL_STATUSES.APPROVED,
+    });
+
+    const editRes = await request(app)
+      .patch(`/api/v1/admin/businesses/${biz.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        businessHours: {
+          timezone: "Asia/Kolkata",
+          days: {
+            monday: { isClosed: false, openTime: "09:30", closeTime: "20:00" },
+            sunday: { isClosed: true },
+          },
+        },
+        communityOffer: {
+          enabled: true,
+          title: "Special Samaj Pricing",
+          description: "Informational community discount",
+        },
+      });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.data.business.approvalStatus).toBe("approved");
+    expect(editRes.body.data.business.businessHours.timezone).toBe("Asia/Kolkata");
+    expect(editRes.body.data.business.businessHours.days.monday).toEqual({
+      isClosed: false,
+      openTime: "09:30",
+      closeTime: "20:00",
+    });
+    expect(editRes.body.data.business.communityOffer).toEqual({
+      enabled: true,
+      title: "Special Samaj Pricing",
+      description: "Informational community discount",
+      discountPercent: null,
+      couponCode: "",
+    });
+    const logCountAfterEdit = stores.getLogs().length;
+
+    // Identical repeat payload produces NO duplicate audit log and preserves approval
+    const repeatRes = await request(app)
+      .patch(`/api/v1/admin/businesses/${biz.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        businessHours: {
+          timezone: "Asia/Kolkata",
+          days: {
+            monday: { isClosed: false, openTime: "09:30", closeTime: "20:00" },
+          },
+        },
+        communityOffer: {
+          enabled: true,
+          title: "Special Samaj Pricing",
+        },
+      });
+    expect(repeatRes.status).toBe(200);
+    expect(stores.getLogs().length).toBe(logCountAfterEdit);
   });
 });

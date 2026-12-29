@@ -8,10 +8,20 @@ import { Business, OWNER_BUSINESS_PROJECTION } from "../../models/Business.js";
 import { Member } from "../../models/Member.js";
 import { AppError } from "../../utils/AppError.js";
 import {
+  BUSINESS_DAYS,
+  BUSINESS_HOURS_TIMEZONE,
   BUSINESS_MAJOR_FIELD_SET,
   BUSINESS_MINOR_FIELDS,
   BUSINESS_VISIBILITY_FIELDS,
   DEFAULT_MAX_ACTIVE_BUSINESSES,
+  areBusinessHoursEqual,
+  areCommunityOffersEqual,
+  formatBusinessHours,
+  formatOwnerCommunityOffer,
+  mergeBusinessHours,
+  mergeCommunityOffer,
+  validateMergedBusinessHours,
+  validateMergedCommunityOffer,
 } from "../business/business.constants.js";
 import {
   ADMIN_BUSINESS_ACCOUNT_STATUSES,
@@ -110,6 +120,55 @@ function buildSemanticAdminUpdate(input, currentDoc) {
         if (input.visibility[key] !== currVal) {
           $set[`visibility.${key}`] = input.visibility[key];
           changedFields.push(`visibility.${key}`);
+        }
+      }
+    }
+  }
+
+  if (input.businessHours !== undefined) {
+    const mergedHours = mergeBusinessHours(currentDoc?.businessHours, input.businessHours);
+    const hoursIssues = validateMergedBusinessHours(mergedHours);
+    if (hoursIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: hoursIssues,
+      });
+    }
+    if (!areBusinessHoursEqual(currentDoc?.businessHours, mergedHours)) {
+      if (!currentDoc?.businessHours || !currentDoc.businessHours.days) {
+        $set.businessHours = mergedHours;
+        changedFields.push("businessHours");
+      } else {
+        $set["businessHours.timezone"] = BUSINESS_HOURS_TIMEZONE;
+        for (const day of BUSINESS_DAYS) {
+          if (input.businessHours.days?.[day] !== undefined) {
+            $set[`businessHours.days.${day}`] = mergedHours.days[day];
+            changedFields.push(`businessHours.days.${day}`);
+          }
+        }
+      }
+    }
+  }
+
+  if (input.communityOffer !== undefined) {
+    const mergedOffer = mergeCommunityOffer(currentDoc?.communityOffer, input.communityOffer);
+    const offerIssues = validateMergedCommunityOffer(mergedOffer);
+    if (offerIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: offerIssues,
+      });
+    }
+    if (!areCommunityOffersEqual(currentDoc?.communityOffer, mergedOffer)) {
+      if (!currentDoc?.communityOffer) {
+        $set.communityOffer = mergedOffer;
+        changedFields.push("communityOffer");
+      } else {
+        for (const key of ["enabled", "title", "description", "discountPercent", "couponCode"]) {
+          if (input.communityOffer[key] !== undefined) {
+            $set[`communityOffer.${key}`] = mergedOffer[key];
+            changedFields.push(`communityOffer.${key}`);
+          }
         }
       }
     }
@@ -217,6 +276,8 @@ const ADMIN_BUSINESS_DETAIL_PROJECTION = {
   businessPhone: 1,
   whatsappNumber: 1,
   visibility: 1,
+  businessHours: 1,
+  communityOffer: 1,
   approvalReviewedBy: 1,
 };
 
@@ -272,6 +333,8 @@ function formatAdminBusinessDetail(doc) {
       showWhatsappNumber: Boolean(doc.visibility?.showWhatsappNumber),
       showAddress: doc.visibility?.showAddress ?? true,
     },
+    businessHours: formatBusinessHours(doc.businessHours),
+    communityOffer: formatOwnerCommunityOffer(doc.communityOffer),
     approvalReviewedBy: doc.approvalReviewedBy?.toString?.() || null,
   };
 }
@@ -294,6 +357,8 @@ function formatAdminBusinessMutationResult(doc) {
       showWhatsappNumber: Boolean(doc.visibility?.showWhatsappNumber),
       showAddress: doc.visibility?.showAddress ?? true,
     },
+    businessHours: formatBusinessHours(doc.businessHours),
+    communityOffer: formatOwnerCommunityOffer(doc.communityOffer),
     isPrimary: Boolean(doc.isPrimary),
     isActive: doc.isActive ?? true,
     archivedAt: doc.archivedAt || null,

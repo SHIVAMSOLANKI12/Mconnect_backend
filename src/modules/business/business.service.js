@@ -17,11 +17,20 @@ import {
   isValidQrToken,
 } from "../../utils/qr.js";
 import {
+  BUSINESS_DAYS,
+  BUSINESS_HOURS_TIMEZONE,
   BUSINESS_MAJOR_FIELD_SET,
   BUSINESS_MINOR_FIELDS,
   BUSINESS_PHONE_FIELDS,
   BUSINESS_VISIBILITY_FIELDS,
   DEFAULT_MAX_ACTIVE_BUSINESSES,
+  formatBusinessHours,
+  formatOwnerCommunityOffer,
+  formatPublicCommunityOffer,
+  mergeBusinessHours,
+  mergeCommunityOffer,
+  validateMergedBusinessHours,
+  validateMergedCommunityOffer,
 } from "./business.constants.js";
 
 const MAX_QR_COLLISION_RETRIES = 3;
@@ -106,8 +115,9 @@ export const PUBLIC_ELIGIBILITY_LOOKUP_STAGES = [
 ];
 
 /**
- * Explicit public `$project` stage. Conditionally omits `address`, `businessPhone`,
+ * Explicit public `$project` stage. Conditionally omits `address`, `mapUrl`, `businessPhone`,
  * and `whatsappNumber` inside MongoDB itself when their visibility flag is not `true`.
+ * Strips disabled/unset `communityOffer` so draft titles/descriptions/codes never leak.
  * Never projects owner IDs, internal counters, moderation metadata, QR, or migration fields.
  */
 const PUBLIC_BUSINESS_PROJECTION_STAGE = {
@@ -119,10 +129,26 @@ const PUBLIC_BUSINESS_PROJECTION_STAGE = {
   address: {
     $cond: [{ $eq: ["$visibility.showAddress", true] }, "$address", "$$REMOVE"],
   },
-  mapUrl: 1,
+  mapUrl: {
+    $cond: [{ $eq: ["$visibility.showAddress", true] }, "$mapUrl", "$$REMOVE"],
+  },
   website: 1,
   logoUrl: 1,
   products: 1,
+  businessHours: 1,
+  communityOffer: {
+    $cond: [
+      { $eq: ["$communityOffer.enabled", true] },
+      {
+        enabled: true,
+        title: "$communityOffer.title",
+        description: "$communityOffer.description",
+        discountPercent: "$communityOffer.discountPercent",
+        couponCode: "$communityOffer.couponCode",
+      },
+      "$$REMOVE",
+    ],
+  },
   businessPhone: {
     $cond: [
       { $eq: ["$visibility.showBusinessPhone", true] },
@@ -161,13 +187,15 @@ const PUBLIC_BUSINESS_PROJECTION_STAGE = {
 
 /**
  * Explicit public response formatter for aggregation results (never relies on Mongoose `toJSON()`).
- * Double-guards contact visibility flags and strips all owner IDs, personal data, and internal fields.
+ * Double-guards address/mapUrl/contact visibility flags, strips disabled offers, and removes
+ * all owner IDs, personal data, and internal fields.
  */
 export function formatPublicBusiness(doc) {
   const showAddress = doc.visibility?.showAddress === true;
   const showBusinessPhone = doc.visibility?.showBusinessPhone === true;
   const showWhatsappNumber = doc.visibility?.showWhatsappNumber === true;
   const showOwnerPhoto = doc.ownerMember?.showProfilePhoto !== false;
+  const publicOffer = formatPublicCommunityOffer(doc.communityOffer);
 
   const owner = doc.ownerMember
     ? {
@@ -187,11 +215,12 @@ export function formatPublicBusiness(doc) {
     category: doc.category,
     kshetra: doc.kshetra,
     description: doc.description || "",
-    ...(showAddress ? { address: doc.address || "" } : {}),
-    mapUrl: doc.mapUrl || "",
+    ...(showAddress ? { address: doc.address || "", mapUrl: doc.mapUrl || "" } : {}),
     website: doc.website || "",
     logoUrl: doc.logoUrl || "",
     products: Array.isArray(doc.products) ? doc.products : [],
+    businessHours: formatBusinessHours(doc.businessHours),
+    ...(publicOffer ? { communityOffer: publicOffer } : {}),
     ...(showBusinessPhone && doc.businessPhone ? { businessPhone: doc.businessPhone } : {}),
     ...(showWhatsappNumber && doc.whatsappNumber ? { whatsappNumber: doc.whatsappNumber } : {}),
     isPrimary: Boolean(doc.isPrimary),
@@ -241,6 +270,8 @@ export function formatOwnerBusiness(doc) {
       showWhatsappNumber: Boolean(doc.visibility?.showWhatsappNumber),
       showAddress: doc.visibility?.showAddress ?? true,
     },
+    businessHours: formatBusinessHours(doc.businessHours),
+    communityOffer: formatOwnerCommunityOffer(doc.communityOffer),
     isPrimary: Boolean(doc.isPrimary),
     isActive: doc.isActive ?? true,
     archivedAt: doc.archivedAt || null,
@@ -291,6 +322,30 @@ function buildCreatePayload({ ownerUserId, ownerMemberId, input }) {
         payload.visibility[key] = input.visibility[key];
       }
     }
+  }
+
+  if (input.businessHours !== undefined) {
+    const mergedHours = mergeBusinessHours(null, input.businessHours);
+    const hoursIssues = validateMergedBusinessHours(mergedHours);
+    if (hoursIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: hoursIssues,
+      });
+    }
+    payload.businessHours = mergedHours;
+  }
+
+  if (input.communityOffer !== undefined) {
+    const mergedOffer = mergeCommunityOffer(null, input.communityOffer);
+    const offerIssues = validateMergedCommunityOffer(mergedOffer);
+    if (offerIssues.length > 0) {
+      throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+        code: "VALIDATION_ERROR",
+        details: offerIssues,
+      });
+    }
+    payload.communityOffer = mergedOffer;
   }
 
   return payload;
@@ -588,7 +643,9 @@ export function createBusinessService({
     assertObjectId(businessId);
 
     const { update, suppliedMajorFields } = buildUpdateOperations(input);
-    if (Object.keys(update).length === 0) {
+    const hasHoursPatch = input.businessHours !== undefined;
+    const hasOfferPatch = input.communityOffer !== undefined;
+    if (Object.keys(update).length === 0 && !hasHoursPatch && !hasOfferPatch) {
       throw new AppError(
         "Provide at least one business field to update",
         HTTP_STATUS.BAD_REQUEST,
@@ -596,8 +653,53 @@ export function createBusinessService({
       );
     }
 
-    // Minor-only updates preserve approvalStatus unconditionally in one atomic owner-scoped update
-    if (suppliedMajorFields.length === 0) {
+    const mergeAndValidateMinorStructured = (currentDoc, targetSet) => {
+      if (hasHoursPatch) {
+        const mergedHours = mergeBusinessHours(currentDoc.businessHours, input.businessHours);
+        const hoursIssues = validateMergedBusinessHours(mergedHours);
+        if (hoursIssues.length > 0) {
+          throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+            code: "VALIDATION_ERROR",
+            details: hoursIssues,
+          });
+        }
+        // Persist complete merged schedule if none existed yet so defaults stay intact;
+        // otherwise dot-notation update supplied days to preserve sibling days atomically.
+        if (!currentDoc.businessHours || !currentDoc.businessHours.days) {
+          targetSet.businessHours = mergedHours;
+        } else {
+          targetSet["businessHours.timezone"] = BUSINESS_HOURS_TIMEZONE;
+          for (const day of BUSINESS_DAYS) {
+            if (input.businessHours.days?.[day] !== undefined) {
+              targetSet[`businessHours.days.${day}`] = mergedHours.days[day];
+            }
+          }
+        }
+      }
+
+      if (hasOfferPatch) {
+        const mergedOffer = mergeCommunityOffer(currentDoc.communityOffer, input.communityOffer);
+        const offerIssues = validateMergedCommunityOffer(mergedOffer);
+        if (offerIssues.length > 0) {
+          throw new AppError("Validation failed", HTTP_STATUS.BAD_REQUEST, {
+            code: "VALIDATION_ERROR",
+            details: offerIssues,
+          });
+        }
+        if (!currentDoc.communityOffer) {
+          targetSet.communityOffer = mergedOffer;
+        } else {
+          for (const key of ["enabled", "title", "description", "discountPercent", "couponCode"]) {
+            if (input.communityOffer[key] !== undefined) {
+              targetSet[`communityOffer.${key}`] = mergedOffer[key];
+            }
+          }
+        }
+      }
+    };
+
+    // Minor-only updates without merged structured patches stay single-query atomic
+    if (suppliedMajorFields.length === 0 && !hasHoursPatch && !hasOfferPatch) {
       const updated = await applySelect(
         BusinessModel.findOneAndUpdate(
           { _id: businessId, ownerUserId: userId, isActive: true },
@@ -619,8 +721,8 @@ export function createBusinessService({
       };
     }
 
-    // M3: Compare normalized incoming major fields against persisted values so
-    // unchanged full-form PATCH payloads do NOT trigger unnecessary re-moderation.
+    // Load current owner-scoped active business for semantic major comparison
+    // and merged validation of partial businessHours / communityOffer updates.
     const current = await applySelect(
       BusinessModel.findOne({ _id: businessId, ownerUserId: userId, isActive: true }),
       OWNER_BUSINESS_PROJECTION
@@ -632,19 +734,28 @@ export function createBusinessService({
       });
     }
 
+    const mergedUpdate = {
+      ...(update.$set ? { $set: { ...update.$set } } : {}),
+      ...(update.$unset ? { $unset: { ...update.$unset } } : {}),
+    };
+    if (hasHoursPatch || hasOfferPatch) {
+      mergedUpdate.$set = mergedUpdate.$set || {};
+      mergeAndValidateMinorStructured(current, mergedUpdate.$set);
+    }
+
     const changedMajorFields = suppliedMajorFields.filter((field) =>
       isMajorFieldValueChanged(field, input[field], current)
     );
 
     if (changedMajorFields.length === 0) {
       // Strip unchanged major fields so we never overwrite a concurrent major edit
-      const minorOnlySet = { ...(update.$set || {}) };
+      const minorOnlySet = { ...(mergedUpdate.$set || {}) };
       for (const field of suppliedMajorFields) {
         delete minorOnlySet[field];
       }
       const minorOnlyUpdate = {};
       if (Object.keys(minorOnlySet).length > 0) minorOnlyUpdate.$set = minorOnlySet;
-      if (update.$unset) minorOnlyUpdate.$unset = update.$unset;
+      if (mergedUpdate.$unset) minorOnlyUpdate.$unset = mergedUpdate.$unset;
 
       if (Object.keys(minorOnlyUpdate).length === 0) {
         return {
@@ -677,9 +788,9 @@ export function createBusinessService({
     // Actual major-field change on an `approved` business MUST reset approvalStatus -> pending atomically.
     // Conditional two-step prevents a concurrent Admin approval from being bypassed.
     const resetApprovedUpdate = {
-      ...update,
+      ...mergedUpdate,
       $set: {
-        ...(update.$set || {}),
+        ...(mergedUpdate.$set || {}),
         approvalStatus: BUSINESS_APPROVAL_STATUSES.PENDING,
         approvalReviewedAt: null,
         approvalReviewedBy: null,
@@ -722,7 +833,7 @@ export function createBusinessService({
             ],
           },
         },
-        update,
+        mergedUpdate,
         { new: true, runValidators: true }
       ),
       OWNER_BUSINESS_PROJECTION

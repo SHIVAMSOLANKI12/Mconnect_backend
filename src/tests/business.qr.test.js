@@ -92,7 +92,18 @@ function cloneDeep(value) {
 function applyUpdate(doc, update = {}) {
   if (update.$set) {
     for (const [k, v] of Object.entries(update.$set)) {
-      doc[k] = cloneDeep(v);
+      if (k.includes(".")) {
+        const parts = k.split(".");
+        let cursor = doc;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          const part = parts[i];
+          if (!cursor[part] || typeof cursor[part] !== "object") cursor[part] = {};
+          cursor = cursor[part];
+        }
+        cursor[parts[parts.length - 1]] = cloneDeep(v);
+      } else {
+        doc[k] = cloneDeep(v);
+      }
     }
   }
   if (update.$unset) {
@@ -405,12 +416,27 @@ function createQrStores() {
               website: d.website,
               logoUrl: d.logoUrl,
               products: d.products,
+              businessHours: d.businessHours,
+              ...(d.communityOffer?.enabled === true
+                ? {
+                    communityOffer: {
+                      enabled: true,
+                      title: d.communityOffer.title,
+                      description: d.communityOffer.description,
+                      discountPercent: d.communityOffer.discountPercent,
+                      couponCode: d.communityOffer.couponCode,
+                    },
+                  }
+                : {}),
               visibility: d.visibility,
               isPrimary: d.isPrimary,
               createdAt: d.createdAt,
               ownerMember: d.ownerMember,
             };
-            if (d.visibility?.showAddress === true) projected.address = d.address;
+            if (d.visibility?.showAddress === true) {
+              projected.address = d.address;
+              projected.mapUrl = d.mapUrl;
+            }
             if (d.visibility?.showBusinessPhone === true) projected.businessPhone = d.businessPhone;
             if (d.visibility?.showWhatsappNumber === true) projected.whatsappNumber = d.whatsappNumber;
             return projected;
@@ -1007,6 +1033,73 @@ describe("Phase 4.6 – Business QR Code APIs", () => {
     const combined = chunks.join("");
     expect(combined).not.toContain(token);
     expect(combined).toContain("[REDACTED]");
+  });
+
+  it("includes businessHours and enabled-only communityOffer in QR resolution while hiding mapUrl when showAddress is false", async () => {
+    const biz = stores.BusinessModel.addBusiness({
+      ownerUserId: ownerUser.id,
+      ownerMemberId: ownerMember.id,
+      name: "QR Offer & Hours Shop",
+      visibility: { showAddress: false, showBusinessPhone: false, showWhatsappNumber: false },
+    });
+
+    // Generate QR
+    const gen = await request(app)
+      .post(`/api/v1/businesses/mine/${biz.id}/qr`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({});
+    expect(gen.status).toBe(201);
+    const token = gen.body.data.qrPayload.split("/b/")[1];
+
+    // Update businessHours + disabled draft offer (minor edits must keep QR scannable)
+    const draftEdit = await request(app)
+      .patch(`/api/v1/businesses/mine/${biz.id}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        businessHours: {
+          days: { monday: { isClosed: false, openTime: "11:00", closeTime: "21:00" } },
+        },
+        communityOffer: {
+          enabled: false,
+          title: "HIDDEN_QR_DRAFT",
+          couponCode: "HIDDENQR",
+        },
+      });
+    expect(draftEdit.status).toBe(200);
+    expect(draftEdit.body.data.business.approvalStatus).toBe("approved");
+
+    const qrDraftRes = await request(app).get(`/api/v1/businesses/qr/${token}`);
+    expect(qrDraftRes.status).toBe(200);
+    expect(qrDraftRes.body.data.business.address).toBeUndefined();
+    expect(qrDraftRes.body.data.business.mapUrl).toBeUndefined();
+    expect(qrDraftRes.body.data.business.businessHours.days.monday).toEqual({
+      isClosed: false,
+      openTime: "11:00",
+      closeTime: "21:00",
+    });
+    expect(qrDraftRes.body.data.business.communityOffer).toBeUndefined();
+    expect(JSON.stringify(qrDraftRes.body)).not.toContain("HIDDEN_QR_DRAFT");
+    expect(JSON.stringify(qrDraftRes.body)).not.toContain(token);
+
+    // Enable offer -> immediately visible in QR resolution without regenerating QR
+    const enableRes = await request(app)
+      .patch(`/api/v1/businesses/mine/${biz.id}`)
+      .set("Authorization", `Bearer ${ownerToken}`)
+      .send({
+        communityOffer: { enabled: true, discountPercent: 10 },
+      });
+    expect(enableRes.status).toBe(200);
+    expect(enableRes.body.data.business.approvalStatus).toBe("approved");
+
+    const qrEnabledRes = await request(app).get(`/api/v1/businesses/qr/${token}`);
+    expect(qrEnabledRes.status).toBe(200);
+    expect(qrEnabledRes.body.data.business.communityOffer).toEqual({
+      enabled: true,
+      title: "HIDDEN_QR_DRAFT",
+      discountPercent: 10,
+      couponCode: "HIDDENQR",
+    });
+    expect(JSON.stringify(qrEnabledRes.body)).not.toContain(token);
   });
 
   it("Phase 4.6.1 – regenerate retry loop refuses to silently rotate a concurrently replaced token", async () => {

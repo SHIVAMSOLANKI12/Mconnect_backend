@@ -6,6 +6,10 @@ import {
 } from "../../constants/domain.js";
 import { isValidSafeHttpUrl } from "../business/business.constants.js";
 import {
+  businessHoursInputSchema,
+  communityOfferInputSchema,
+} from "../business/business.validator.js";
+import {
   ADMIN_BUSINESS_ACCOUNT_STATUS_LIST,
   ADMIN_BUSINESS_SORT_FIELDS,
   ADMIN_MEMBER_SORT_ORDERS,
@@ -189,6 +193,8 @@ export const adminUpdateBusinessSchema = z
     logoUrl: optionalSafeHttpUrl("Logo URL").optional(),
     products: adminProductsSchema.optional(),
     visibility: adminBusinessVisibilitySchema.optional(),
+    businessHours: businessHoursInputSchema.optional(),
+    communityOffer: communityOfferInputSchema.optional(),
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {
